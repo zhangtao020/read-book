@@ -14,7 +14,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: '藏卷',
   slug: 'cangjuan-reader',
-  version: '0.8.5',
+  version: '0.8.7',
   orientation: 'portrait',
   icon: './assets/icon.png',
   scheme: 'cangjuan',

@@ -15,6 +15,7 @@ import { Icon, type IconName } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
 import { ThemePicker } from '../components/ThemePicker';
 import { ReaderPager, type PageHighlight } from '../components/ReaderPager';
+import { PrimaryButton } from '../components/Glass';
 import { loadChapters } from '../books/importer';
 import { colors, floatingShadow, fonts, radius, readerThemes, tabular, type ReaderTheme } from '../theme';
 import { DUR, EASE_OUT, NATIVE, Pulse, usePressScale } from '../motion';
@@ -59,7 +60,7 @@ function clampPct(n: number): number {
  * - 听书：底部「听书」打开朗读面板，本机桥接 Edge 神经语音逐句朗读当前章节
  */
 export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => void }) {
-  const { prefs, setPrefs, updateProgress, showToast, inShelf, bridge, authToken } = useStore();
+  const { prefs, setPrefs, updateProgress, showToast, inShelf, bridge, authToken, downloadShelfBook } = useStore();
   const insets = useSafeAreaInsets();
   const inkMode = !!prefs.inkMode || prefs.theme === 'ink';
   const baseThemeKey: Exclude<ReaderThemeKey, 'ink'> = prefs.theme === 'ink' ? 'paper' : prefs.theme;
@@ -71,6 +72,10 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   const bottomInset = Math.max(insets.bottom, 8) + 12;
 
   const [chapters, setChapters] = useState<Chapter[] | null>(null);
+  /** 正文加载状态：missing 时展示「下载到本机」入口，避免停在无内容占位页 */
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>('loading');
+  const [bookDownloading, setBookDownloading] = useState(false);
+  const [reloadKey, setReloadKey] = useState(0);
   const chaptersRef = useRef<Chapter[]>([]);
   const [pageIndex, setPageIndex] = useState(0);
   const pageIndexRef = useRef(0);
@@ -241,17 +246,41 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     let alive = true;
     (async () => {
       setChapters(null);
+      setLoadState('loading');
       restored.current = false;
       const list = await loadChapters(book, bridgeBaseRef.current, authTokenRef.current || undefined);
-      if (!alive || !list.length) return;
+      if (!alive) return;
+      if (!list.length) {
+        chaptersRef.current = [];
+        setLoadState('missing');
+        return;
+      }
       chaptersRef.current = list;
       setChapters(list);
+      setLoadState('ready');
     })();
     return () => {
       alive = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [book.id]);
+  }, [book.id, reloadKey]);
+
+  const onDownloadBook = useCallback(async () => {
+    if (bookDownloading) return;
+    setBookDownloading(true);
+    const res = await downloadShelfBook(book);
+    setBookDownloading(false);
+    if (!res.ok) {
+      showToast(res.error || '下载失败');
+      return;
+    }
+    if (res.readable === false) {
+      showToast('已下载，但该格式正文暂不支持解析');
+      return;
+    }
+    showToast(res.cloudPending ? '已下载到本机，正在同步到云端' : '已下载到本机');
+    setReloadKey((k) => k + 1);
+  }, [book, bookDownloading, downloadShelfBook, showToast]);
 
   /* 退出时保存一次进度 */
   useEffect(() => {
@@ -1054,6 +1083,26 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                   </Text>
                 </View>
               </View>
+            ) : loadState === 'missing' ? (
+              <View style={styles.missingWrap}>
+                <View style={[styles.missingCard, { backgroundColor: theme.glass, borderColor: theme.rim }]}>
+                  <View style={[styles.missingIcon, { backgroundColor: theme.well }]}>
+                    <Icon name="download" size={22} color={theme.tint} />
+                  </View>
+                  <Text style={[styles.missingTitle, { color: theme.ink }]}>本书还没下载正文</Text>
+                  <Text style={[styles.missingDesc, { color: theme.ink2 }]}>
+                    下载到本机后即可开始阅读，之后断网也能继续看。
+                  </Text>
+                  <View style={{ alignSelf: 'stretch', marginTop: 18 }}>
+                    <PrimaryButton
+                      label={bookDownloading ? '下载中…' : '下载到本机'}
+                      icon="download"
+                      onPress={onDownloadBook}
+                      busy={bookDownloading}
+                    />
+                  </View>
+                </View>
+              </View>
             ) : (
               <View style={styles.loadingWrap}>
                 <Pulse min={0.5} duration={820} style={{ width: '100%', paddingHorizontal: 24 }}>
@@ -1348,6 +1397,26 @@ const styles = StyleSheet.create({
   progTrack: { height: 4, borderRadius: 2, overflow: 'hidden', marginHorizontal: 24 },
   progFill: { height: 4, borderRadius: 2 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
+  missingWrap: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 24,
+    paddingTop: TOP_RESERVE,
+    paddingBottom: 72,
+  },
+  missingCard: {
+    width: '100%',
+    maxWidth: 380,
+    alignItems: 'center',
+    borderWidth: HAIR,
+    borderRadius: radius.panel,
+    paddingHorizontal: 24,
+    paddingVertical: 28,
+  },
+  missingIcon: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  missingTitle: { fontFamily: fonts.sans, fontSize: 19, lineHeight: 26, fontWeight: '600', marginTop: 16 },
+  missingDesc: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 22, textAlign: 'center', marginTop: 8 },
   pageFooter: { position: 'absolute', left: 0, right: 0, alignItems: 'center', justifyContent: 'center', zIndex: 40 },
   pageFooterTxt: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 16, ...tabular },
   sheetHead: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12 },

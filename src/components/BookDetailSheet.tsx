@@ -1,19 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { StyleSheet, Text, View } from 'react-native';
 import { Cover } from './Cover';
 import { PrimaryButton, SecondaryButton } from './Glass';
 import { Sheet } from './Sheet';
-import { downloadBook } from '../api/bridge';
-import { parseBookFile } from '../books/parse';
 import { colors, fonts, tabular } from '../theme';
 import { useStore } from '../store';
-import type { Book, Chapter } from '../types';
+import type { Book } from '../types';
 
 type Props = { book: Book | null; onClose: () => void };
 
 /** 书籍详情弹层：封面 + 标题 + 四个事实字段 + 简介 + 次/主两个胶囊按钮 */
 export function BookDetailSheet({ book, onClose }: Props) {
-  const { bridge, addToShelf, addDownloadedBook, inShelf, showToast } = useStore();
+  const { addToShelf, downloadShelfBook, inShelf, showToast } = useStore();
   const [downloading, setDownloading] = useState(false);
   const [saved, setSaved] = useState<{ path?: string; name?: string } | null>(null);
 
@@ -42,81 +40,22 @@ export function BookDetailSheet({ book, onClose }: Props) {
       showToast('内置样书已下线，请连接书源搜索真实书籍');
       return;
     }
-    if (!bridge.ok) {
-      showToast('演示数据 · 启动 zlib-bridge.py 后可真实下载');
-      return;
-    }
     if (downloading) return;
     setDownloading(true);
-    const base = bridge.base.trim().replace(/\/$/, '');
-    const res = await downloadBook(base, book.id);
+    const res = await downloadShelfBook(book);
+    setDownloading(false);
     if (!res.ok) {
-      setDownloading(false);
       showToast(res.error || '下载失败');
       return;
     }
-
-    const name = res.name || res.path?.split('/').pop() || book.title;
-    const isWeb = Platform.OS === 'web';
-    if (isWeb && res.file && typeof document !== 'undefined') {
-      const a = document.createElement('a');
-      a.href = `${base}${res.file}`;
-      a.download = name;
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-    }
-
-    // 下载后自动解析正文 → 加入书架 → 上传云端同步，其他端打开即可直接阅读
-    let finalBook: Book = { ...book, source: 'zlib', progress: book.progress ?? 0, at: book.at ?? '' };
-    let chapters: Chapter[] = [];
-    try {
-      const fileUrl = res.file ? `${base}${res.file}` : null;
-      if (fileUrl) {
-        const resp = await fetch(fileUrl);
-        if (resp.ok) {
-          const bytes = new Uint8Array(await resp.arrayBuffer());
-          const lower = name.toLowerCase();
-          if (lower.endsWith('.epub') || lower.endsWith('.txt')) {
-            const parsed = await parseBookFile(name, bytes);
-            chapters = parsed.parsed.chapters;
-            finalBook = {
-              ...finalBook,
-              title: parsed.parsed.title || finalBook.title || book.title,
-              author: parsed.parsed.author || finalBook.author || book.author,
-              year: parsed.parsed.year || finalBook.year,
-              pub: parsed.parsed.pub || finalBook.pub,
-              blurb: parsed.parsed.blurb || finalBook.blurb,
-              lang: parsed.parsed.lang || finalBook.lang,
-              pages: finalBook.pages || chapters.length,
-              chars: parsed.parsed.chars,
-            };
-          }
-        }
-      }
-    } catch {
-      // 解析失败不阻断：仍把书加入书架，并在提示里说明
-    }
-
-    let synced = false;
-    if (chapters.length) {
-      const added = await addDownloadedBook(finalBook, chapters);
-      synced = added.ok;
-      setSaved({ path: `${name} · 已加入书架`, name });
-      showToast(synced ? '已下载，加入书架并同步到云端' : '已下载并加入书架，但云端正文上传失败');
-    } else if (!inShelf(book.id)) {
-      addToShelf(finalBook);
+    const name = res.name || book.title;
+    if (res.readable === false) {
       setSaved({ path: `${name} · 已加入书架（该格式暂不能解析正文）`, name });
       showToast('已下载并加入书架；该格式正文暂不支持解析');
-    } else {
-      setSaved({ path: name, name });
-      showToast('已下载');
+      return;
     }
-    setDownloading(false);
-    if (isWeb && res.file) {
-      // 让用户能立刻在书架看到这本书
-    }
+    setSaved({ path: `${name} · 已加入书架`, name });
+    showToast(res.cloudPending ? '已下载，正在后台同步到云端' : '已下载，加入书架并同步到云端');
   };
 
   return (

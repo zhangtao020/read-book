@@ -4,7 +4,7 @@
 
 ## 功能
 
-- **书架**：网格书格、文件夹、阅读进度、封面自动配色，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式。
+- **书架**：网格书格、文件夹、阅读进度、封面自动配色，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式。未下载的书籍会标出「未下载」，点开后可直接下载到本机并进入阅读；下载后的正文先保存在本机立即阅读，并在后台上传云端同步（上传队列可断点续传）。
 - **找书**：接入 zlib 书源检索与下载（由本机桥接服务或桌面版内置引擎提供）。
 - **阅读器**：分页排版、字号 / 行距 / 页边距调节、多主题、目录跳转、笔记与进度同步；本地导入 `.epub`（OPF 元数据、spine 章节、ruby 注音清理）与 `.txt`（UTF-8 / GBK 自动识别、章节自动切分）。
 - **听书**：原生端 `expo-audio` 流式播放 + `expo-speech` 系统朗读回退；支持后台播放与离线语音包。
@@ -22,7 +22,7 @@ Expo SDK 58 · React Native 0.88 · React 19 · TypeScript · expo-audio / expo-
 ├─ src/                      业务代码
 │  ├─ api/                   桥接、账号、同步、热更新接口
 │  ├─ audio/                 听书播放与语音缓存
-│  ├─ books/                 EPUB / TXT 解析与本地存储
+│  ├─ books/                 EPUB / TXT 解析、本地存储与下载
 │  ├─ components/            通用组件
 │  ├─ screens/               书架 / 找书 / 阅读器 / 我的
 │  └─ theme.ts / store.tsx   主题与全局状态
@@ -61,7 +61,7 @@ npm run typecheck      # TypeScript 检查
 触发方式：
 
 - 在 GitHub 仓库 **Actions → iOS IPA (unsigned) → Run workflow**；或
-- 推送 `v*` 标签（如 `git tag v0.8.5 && git push origin v0.8.5`），产物同时挂到 GitHub Release。
+- 推送 `v*` 标签（如 `git tag v0.8.7 && git push origin v0.8.7`），产物同时挂到 GitHub Release。
 
 > 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。
 

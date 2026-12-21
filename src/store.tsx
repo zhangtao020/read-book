@@ -11,7 +11,8 @@ import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DEMO_BOOKS, DEMO_RESULTS } from './data/demo';
 import { defaultBridgeBase, health, profile } from './api/bridge';
-import { pullSync, pushSync, uploadBookContent } from './api/sync';
+import { pullSync, pushSync, uploadBookContent, fetchBookContent, bookContentExists } from './api/sync';
+import { prepareZlibBookDownload, triggerWebFileDownload } from './books/download';
 import { loginAccount, registerAccount, logoutAccount, type AuthResult, type AuthUser } from './api/auth';
 import { cacheBookOffline, importBookFile, pickBookFiles } from './books/importer';
 import { hasBookContent, loadBookContent, saveBookContent } from './books/storage';
@@ -43,6 +44,8 @@ type DataPersisted = {
   folders: Folder[];
   syncDirty?: boolean;
   lastSyncedAt?: number | null;
+  /** 已保存本机、但还没同步到云端的正文书籍 id（刷新/断网后自动续传） */
+  pendingUploads?: string[];
 };
 
 const DEFAULT_PREFS: ReaderPrefs = {
@@ -90,6 +93,8 @@ type StoreValue = {
   shelf: Book[];
   addToShelf: (b: Book) => boolean;
   addDownloadedBook: (b: Book, chapters: Chapter[]) => Promise<{ ok: boolean; error?: string }>;
+  /** 把书架里已保存本机但云端缺失的正文，按 pendingUploads 队列补传到服务器 */
+  flushPendingUploads: () => Promise<void>;
   inShelf: (id: string) => boolean;
   updateProgress: (id: string, progress: number, at?: string) => void;
   folders: Folder[];
@@ -111,6 +116,17 @@ type StoreValue = {
   importing: boolean;
   importLocalBooks: () => Promise<void>;
   cacheShelfOffline: () => Promise<{ total: number; downloaded: number; failed: number; error?: string }>;
+  downloadShelfBook: (book: Book) => Promise<{
+    ok: boolean;
+    error?: string;
+    chapters?: Chapter[];
+    readable?: boolean;
+    cloudOk?: boolean;
+    /** 正文已保存在本机，正在后台补传到云端 */
+    cloudPending?: boolean;
+    name?: string;
+    file?: string;
+  }>;
   getBook: (id: string) => Book | null;
   toast: { msg: string; key: number } | null;
   showToast: (msg: string) => void;
@@ -212,13 +228,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [readerId, setReaderId] = useState<string | null>(null);
   const [toast, setToast] = useState<{ msg: string; key: number } | null>(null);
   const [importing, setImporting] = useState(false);
+  const [pendingUploads, setPendingUploads] = useState<string[]>([]);
 
   const baseRef = useRef(bridge.base);
   baseRef.current = bridge.base;
   const shelfRef = useRef(shelf);
   shelfRef.current = shelf;
+  const lastSyncedAtRef = useRef<number | null>(lastSyncedAt);
+  lastSyncedAtRef.current = lastSyncedAt;
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
+  const pendingUploadsRef = useRef<Set<string>>(new Set());
+  const pendingNotifyRef = useRef<Set<string>>(new Set());
+  const pendingRetryAtRef = useRef<Record<string, number>>({});
+  const uploadFlushRef = useRef(false);
+  const reconciledUserIdRef = useRef<string>('');
+  const reconcileBusyRef = useRef(false);
   const authTokenRef = useRef<string | null>(null);
   const authUserRef = useRef<AuthUser | null>(null);
   const legacyClaimedRef = useRef(false);
@@ -250,6 +275,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     shelfRef.current = [];
     setFolders([]);
     foldersRef.current = [];
+    pendingUploadsRef.current = new Set();
+    pendingNotifyRef.current = new Set();
+    pendingRetryAtRef.current = {};
+    setPendingUploads([]);
+    reconciledUserIdRef.current = '';
+    reconcileBusyRef.current = false;
     syncDirtyRef.current = false;
     setLastSyncedAt(null);
     setSyncStatus('idle');
@@ -285,6 +316,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const removedDemo = hadDemoRefs(rawBooks, books, rawFolders, fs);
     const dirty = (dp ? !!dp.syncDirty : false) || removedDemo;
     const syncedAt = dp && typeof dp.lastSyncedAt === 'number' && dp.lastSyncedAt > 0 ? dp.lastSyncedAt : null;
+    const storedPending =
+      dp && Array.isArray(dp.pendingUploads)
+        ? dp.pendingUploads.filter((id): id is string => typeof id === 'string' && !id.startsWith('demo:'))
+        : [];
+    const pendingSet = new Set(storedPending);
+    pendingUploadsRef.current = pendingSet;
+    pendingNotifyRef.current = new Set();
+    pendingRetryAtRef.current = {};
+    setPendingUploads(Array.from(pendingSet));
     shelfRef.current = books;
     foldersRef.current = fs;
     syncDirtyRef.current = dirty;
@@ -330,6 +370,111 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const markDirty = useCallback(() => {
     schedulePush();
   }, [schedulePush]);
+
+  /**
+   * 补传「已下载到本机、云端还没有正文」的书籍。
+   * 不阻塞阅读：下载保存后立刻进入阅读，这里在后台把正文同步到服务器；刷新/断网后自动续传。
+   */
+  const flushPendingUploads = useCallback(async () => {
+    if (uploadFlushRef.current) return;
+    const token = authTokenRef.current;
+    if (!token || !baseRef.current.trim()) return;
+    if (!pendingUploadsRef.current.size) return;
+    uploadFlushRef.current = true;
+    try {
+      const ids = Array.from(pendingUploadsRef.current);
+      for (const id of ids) {
+        if (authTokenRef.current !== token) return;
+        if (!pendingUploadsRef.current.has(id)) continue;
+        const retryAt = pendingRetryAtRef.current[id] || 0;
+        if (Date.now() < retryAt) continue;
+        const book = shelfRef.current.find((b) => b.id === id);
+        const chapters = await loadBookContent(id);
+        const wasNotify = pendingNotifyRef.current.has(id);
+        pendingNotifyRef.current.delete(id);
+        if (!book || !chapters || !chapters.length) {
+          const next = new Set(pendingUploadsRef.current);
+          next.delete(id);
+          pendingUploadsRef.current = next;
+          setPendingUploads(Array.from(next));
+          continue;
+        }
+        const ok = await uploadBookContent(baseRef.current, book, chapters, authTokenRef.current || undefined);
+        if (authTokenRef.current !== token) return;
+        if (ok) {
+          delete pendingRetryAtRef.current[id];
+          const next = new Set(pendingUploadsRef.current);
+          next.delete(id);
+          pendingUploadsRef.current = next;
+          setPendingUploads(Array.from(next));
+          if (wasNotify) showToast(`《${book.title}》已同步到云端`);
+        } else {
+          pendingRetryAtRef.current[id] = Date.now() + 30000;
+          if (wasNotify) showToast('已保存到本机，云端同步稍后自动重试');
+        }
+      }
+    } finally {
+      uploadFlushRef.current = false;
+    }
+  }, [showToast]);
+
+  const queueBookUpload = useCallback(
+    (id: string) => {
+      const next = new Set(pendingUploadsRef.current);
+      next.add(id);
+      pendingUploadsRef.current = next;
+      setPendingUploads(Array.from(next));
+      pendingNotifyRef.current.add(id);
+      delete pendingRetryAtRef.current[id];
+      const uid = authUserRef.current?.id;
+      if (uid) {
+        // 立即落盘队列，避免用户刚点完下载就刷新时丢掉补传任务
+        const data: DataPersisted = {
+          shelf: shelfRef.current,
+          folders: foldersRef.current,
+          syncDirty: syncDirtyRef.current,
+          lastSyncedAt: lastSyncedAtRef.current,
+          pendingUploads: Array.from(next),
+        };
+        AsyncStorage.setItem(DATA_KEY_PREFIX + uid, JSON.stringify(data)).catch(() => {});
+      }
+      void flushPendingUploads();
+    },
+    [flushPendingUploads]
+  );
+
+  /**
+   * 自愈：书架上已有本机正文、云端却没正文的书（例如旧版本上传中断遗留），自动排入补传队列。
+   * 每个账号每次会话只核对一次；网络异常时不标记完成，等下次同步重试。
+   */
+  const reconcileLocalUploads = useCallback(async () => {
+    const uid = authUserRef.current?.id;
+    const token = authTokenRef.current;
+    if (!uid || !token || !baseRef.current.trim()) return;
+    if (reconciledUserIdRef.current === uid || reconcileBusyRef.current) return;
+    reconcileBusyRef.current = true;
+    try {
+      const candidates = shelfRef.current.filter(
+        (b) => !b.id.startsWith('demo:') && !pendingUploadsRef.current.has(b.id)
+      );
+      for (const b of candidates) {
+        if (authUserRef.current?.id !== uid) return;
+        let localOk = false;
+        try {
+          localOk = await hasBookContent(b.id);
+        } catch {
+          localOk = false;
+        }
+        if (!localOk) continue;
+        const exists = await bookContentExists(baseRef.current, b.id, authTokenRef.current || undefined);
+        if (exists === null) return;
+        if (!exists) queueBookUpload(b.id);
+      }
+      if (authUserRef.current?.id === uid) reconciledUserIdRef.current = uid;
+    } finally {
+      reconcileBusyRef.current = false;
+    }
+  }, [queueBookUpload]);
 
   const establishSession = useCallback(
     async (token: string, user: AuthUser) => {
@@ -439,11 +584,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         folders,
         syncDirty: syncDirtyRef.current,
         lastSyncedAt,
+        pendingUploads,
       };
       AsyncStorage.setItem(DATA_KEY_PREFIX + uid, JSON.stringify(data)).catch(() => {});
     }, 300);
     return () => clearTimeout(t);
-  }, [hydrated, authUser, dataReadyUserId, shelf, folders, lastSyncedAt]);
+  }, [hydrated, authUser, dataReadyUserId, shelf, folders, lastSyncedAt, pendingUploads]);
 
   /* ---------- 云端同步 ---------- */
   const syncNow = useCallback(
@@ -579,17 +725,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     return () => clearInterval(t);
   }, [hydrated, authToken, bridge.ok, checkBridge]);
 
+  /* 已下载到本机但云端尚未收到正文的队列：启动 / 断开恢复 / 定期自动补传 */
+  useEffect(() => {
+    if (!hydrated || !authToken || !authUser || !bridge.ok || dataReadyUserId !== authUser.id) return;
+    if (pendingUploads.length) void flushPendingUploads();
+  }, [hydrated, authToken, authUser, bridge.ok, dataReadyUserId, pendingUploads.length, flushPendingUploads]);
+
   /* 书源可用且已登录时：启动拉取一次，并每 15 秒同步一次；手机切回前台时也刷新 */
   useEffect(() => {
     if (!hydrated || !authToken || !authUser || !bridge.ok || dataReadyUserId !== authUser.id) return;
-    void syncNow(true);
-    const t = setInterval(() => {
+    const flush = () => {
+      if (pendingUploadsRef.current.size) void flushPendingUploads();
+      else void reconcileLocalUploads();
+    };
+    const tick = () => {
       if (pushTimer.current) return;
       void syncNow(true);
-    }, 15000);
+      flush();
+    };
+    void syncNow(true);
+    flush();
+    const t = setInterval(tick, 15000);
     const onVisible = () => {
       try {
-        if (typeof document !== 'undefined' && document.visibilityState === 'visible') void syncNow(true);
+        if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+          void syncNow(true);
+          flush();
+        }
       } catch {
         // 忽略
       }
@@ -603,7 +765,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         document.removeEventListener('visibilitychange', onVisible);
       }
     };
-  }, [hydrated, authToken, authUser, bridge.ok, dataReadyUserId, syncNow]);
+  }, [hydrated, authToken, authUser, bridge.ok, dataReadyUserId, syncNow, flushPendingUploads, reconcileLocalUploads]);
 
   const setBridgeBase = useCallback((base: string) => {
     setBridge((b) => ({ ...b, base }));
@@ -657,10 +819,80 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       shelfRef.current = next;
       setShelf(next);
       markDirty();
-      const ok = await uploadBookContent(baseRef.current, merged, chapters, authTokenRef.current || undefined);
-      return { ok };
+      // 阅读不被云端上传阻塞：内容已落本机，云端同步交给补传队列在后台完成
+      queueBookUpload(merged.id);
+      return { ok: true };
     },
-    [markDirty]
+    [markDirty, queueBookUpload]
+  );
+
+  /**
+   * 从书架 / 详情下载单本书到本机：
+   * - zlib 书籍：走桥接下载、解析正文、写入本机并更新书架 + 同步云端；
+   * - local 书籍（换设备尚未缓存正文）：从云端按账号拉取正文写入本机。
+   */
+  const downloadShelfBook = useCallback(
+    async (book: Book) => {
+      if (book.id.startsWith('demo:')) {
+        return { ok: false, error: '内置样书已下线，请连接书源搜索真实书籍' };
+      }
+      const base = baseRef.current.trim().replace(/\/+$/, '');
+      if (book.id.startsWith('local:') || book.source === 'local') {
+        if (!base) return { ok: false, error: '当前未连接书源，无法下载正文' };
+        const remote = await fetchBookContent(base, book.id, authTokenRef.current || undefined);
+        if (!remote || !remote.length) {
+          return { ok: false, error: '云端暂无这本书的正文（先在导入它的设备打开一次再试）' };
+        }
+        try {
+          await saveBookContent(book.id, remote);
+        } catch (e) {
+          return { ok: false, error: e instanceof Error ? e.message : '本机存储写入失败' };
+        }
+        if (shelfRef.current.some((b) => b.id === book.id && b.source !== 'local')) {
+          const next = shelfRef.current.map((b) => (b.id === book.id ? { ...b, source: 'local' as const } : b));
+          shelfRef.current = next;
+          setShelf(next);
+          markDirty();
+        }
+        return { ok: true, chapters: remote, readable: true, cloudOk: true, name: book.title };
+      }
+      if (!bridge.ok) return { ok: false, error: '书源未连接，请稍后重试或重新连接书源' };
+      const prepared = await prepareZlibBookDownload(book, base);
+      if (!prepared.ok || !prepared.book) return { ok: false, error: prepared.error || '下载失败' };
+      triggerWebFileDownload(base, prepared.file, prepared.name || book.title);
+      if (prepared.chapters && prepared.chapters.length) {
+        const added = await addDownloadedBook(prepared.book, prepared.chapters);
+        if (!added.ok) return { ok: false, error: added.error || '正文保存失败' };
+        return {
+          ok: true,
+          chapters: prepared.chapters,
+          readable: true,
+          cloudPending: true,
+          name: prepared.name,
+          file: prepared.file,
+        };
+      }
+      // 下载成功但格式暂不能解析正文：仍保留在书架，供用户看到已下载文件
+      const existing = shelfRef.current.find((b) => b.id === book.id);
+      const next = existing
+        ? shelfRef.current.map((b) =>
+            b.id === book.id
+              ? {
+                  ...b,
+                  ...prepared.book,
+                  progress: b.progress ?? 0,
+                  at: b.at ?? '',
+                  progressAt: b.progressAt ?? 0,
+                }
+              : b
+          )
+        : [prepared.book, ...shelfRef.current];
+      shelfRef.current = next;
+      setShelf(next);
+      markDirty();
+      return { ok: true, readable: false, name: prepared.name, file: prepared.file, cloudOk: true };
+    },
+    [addDownloadedBook, markDirty, bridge.ok]
   );
 
   const updateProgress = useCallback(
@@ -852,6 +1084,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       shelf,
       addToShelf,
       addDownloadedBook,
+      flushPendingUploads,
       inShelf,
       updateProgress,
       folders,
@@ -873,6 +1106,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      downloadShelfBook,
       getBook,
       toast,
       showToast,
@@ -889,6 +1123,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       shelf,
       addToShelf,
       addDownloadedBook,
+      flushPendingUploads,
       inShelf,
       updateProgress,
       folders,
@@ -910,6 +1145,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      downloadShelfBook,
       getBook,
       toast,
       showToast,

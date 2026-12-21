@@ -88,7 +88,7 @@ export async function uploadBookContent(base: string, book: Book, chapters: Chap
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(token) },
       body: JSON.stringify({ id: book.id, book, chapters }),
     },
-    60000
+    180000
   );
   return !!(r.ok && r.data?.ok);
 }
@@ -102,4 +102,16 @@ export async function fetchBookContent(base: string, id: string, token?: string)
   );
   if (!r.ok || !r.data?.ok || !Array.isArray(r.data.chapters) || !r.data.chapters.length) return null;
   return r.data.chapters;
+}
+
+/** 只查询云端是否已有正文（不下载正文）；网络异常返回 null，避免误判 */
+export async function bookContentExists(base: string, id: string, token?: string): Promise<boolean | null> {
+  const params = new URLSearchParams({ id, meta: '1' });
+  const r = await fetchJson<{ ok?: boolean; exists?: boolean }>(
+    `${base.replace(/\/+$/, '')}/api/sync/books?${params.toString()}`,
+    { headers: { Accept: 'application/json', ...authHeaders(token) } },
+    12000
+  );
+  if (!r.ok || !r.data?.ok || typeof r.data.exists !== 'boolean') return null;
+  return r.data.exists;
 }

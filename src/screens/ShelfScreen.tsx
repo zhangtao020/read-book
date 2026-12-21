@@ -24,6 +24,7 @@ import { useIsDesktop, SIDEBAR_W } from '../layout';
 import { Rise, usePressScale } from '../motion';
 import { useShiftyNumber } from '../anim/useShiftyNumber';
 import { useStore } from '../store';
+import { hasBookContent } from '../books/storage';
 import { enterFullscreen, isFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
 import type { Book } from '../types';
 
@@ -46,6 +47,7 @@ export function ShelfScreen() {
     removeBookFromFolder,
     showToast,
     bridge,
+    readerId,
   } = useStore();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -57,6 +59,29 @@ export function ShelfScreen() {
   const current: Book | undefined = reading[0] || shelf[0];
   const pct = current ? Math.max(0, Math.min(100, current.progress ?? 0)) : 0;
   const started = pct > 0;
+
+  /** 哪些书已把正文缓存到本机：未下载的书在书架标出，点开阅读器直接给出下载入口 */
+  const [localReady, setLocalReady] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      const entries = await Promise.all(
+        shelf.map(async (b) => [b.id, b.id.startsWith('demo:') || (await hasBookContent(b.id))] as const)
+      );
+      if (!alive) return;
+      const next: Record<string, boolean> = {};
+      for (const [id, ok] of entries) next[id] = ok;
+      setLocalReady((prev) => {
+        const prevKeys = Object.keys(prev);
+        if (prevKeys.length === entries.length && entries.every(([id, ok]) => prev[id] === ok)) return prev;
+        return next;
+      });
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [shelf, readerId]);
+  const currentPending = !!current && localReady[current.id] === false;
 
   // 手机三列；桌面按内容宽度取 4 / 5 列
   const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 3;
@@ -184,7 +209,7 @@ export function ShelfScreen() {
                     书架共 {shelf.length} 本 · 读完 {done} 本
                   </Text>
                   <View style={styles.heroGo}>
-                    <Text style={styles.heroGoTxt}>{started ? '继续' : '开始'}</Text>
+                    <Text style={styles.heroGoTxt}>{currentPending ? '下载' : started ? '继续' : '开始'}</Text>
                     <Icon name="chevron" size={14} color={colors.tint} strokeWidth={2} />
                   </View>
                 </View>
@@ -357,6 +382,7 @@ export function ShelfScreen() {
                     width={colW}
                     index={i}
                     desktop={desktop}
+                    pendingDownload={localReady[b.id] === false}
                     onOpen={() => openBook(b.id)}
                   />
                 ))}
@@ -431,12 +457,14 @@ function ShelfBook({
   width,
   index,
   desktop,
+  pendingDownload,
   onOpen,
 }: {
   book: Book;
   width: number;
   index: number;
   desktop?: boolean;
+  pendingDownload?: boolean;
   onOpen: () => void;
 }) {
   const { scale, onPressIn, onPressOut } = usePressScale(0.95);
@@ -458,7 +486,12 @@ function ShelfBook({
           <Text style={styles.itemAuthor} numberOfLines={1}>
             {book.author}
           </Text>
-          {p > 0 && p < 100 ? (
+          {pendingDownload ? (
+            <View style={styles.itemPending}>
+              <Icon name="download" size={11} color={colors.tint} strokeWidth={2} />
+              <Text style={styles.itemPendingTxt}>未下载</Text>
+            </View>
+          ) : p > 0 && p < 100 ? (
             <View style={styles.itemProgress}>
               <View style={[styles.miniTrack, { flex: 1 }]}>
                 <View style={[styles.miniTrackFill, { width: `${p}%` }]} />
@@ -475,6 +508,8 @@ function ShelfBook({
 }
 
 const styles = StyleSheet.create({
+  itemPending: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
+  itemPendingTxt: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 15, color: colors.tint },
   content: { paddingBottom: 140 },
   contentDesk: {
     width: '100%',

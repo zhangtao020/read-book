@@ -1026,6 +1026,12 @@ class BridgeHandler(SimpleHTTPRequestHandler):
                 user = self._require_user()
                 qs = parse_qs(parsed.query)
                 book_id = (qs.get("id") or [""])[0].strip()
+                # 轻量存在性检查：只返回云端是否有正文，不读取/传输正文本身
+                if (qs.get("meta") or [""])[0] == "1":
+                    if not book_id:
+                        return self._json({"ok": False, "error": "缺少书籍 ID"}, 400)
+                    exists = _book_content_path(srv, user["id"], book_id).is_file()
+                    return self._json({"ok": True, "id": book_id, "exists": exists})
                 return self._json(api_sync_book_get(srv, user["id"], book_id))
             if path.startswith("/api/library/"):
                 filename = unquote(path[len("/api/library/") :])

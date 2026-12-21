@@ -2,7 +2,7 @@ import { Platform } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { formatBytes } from '../api/bridge';
 import { fetchBookContent } from '../api/sync';
-import { chaptersFor, fallbackChapter } from '../data/demo';
+import { chaptersFor } from '../data/demo';
 import { coverPalettes } from '../theme';
 import type { Book, Chapter } from '../types';
 import { parseBookFile } from './parse';
@@ -111,22 +111,18 @@ export async function cacheBookOffline(
   }
 }
 
-/** 阅读器取章节：本机缓存 → 云端同步内容 → 内置样章 → 占位章节 */
+/** 阅读器取章节：本机缓存 → 云端同步内容 → 内置样章；真实书无正文时返回空数组，由阅读器给出下载入口 */
 export async function loadChapters(book: Book, bridgeBase?: string, authToken?: string): Promise<Chapter[]> {
-  const isLocalId = book.id.startsWith('local:');
-  // 本地导入 / zlib 下载的书都有正文缓存；演示书不查云端，避免无意义请求
-  if (!book.id.startsWith('demo:') && (book.source === 'local' || book.source === 'zlib' || isLocalId)) {
-    const local = await loadBookContent(book.id);
-    if (local && local.length) return local;
-  }
-  if (bridgeBase && !book.id.startsWith('demo:') && (book.source === 'local' || book.source === 'zlib' || isLocalId)) {
-    const remote = await fetchBookContent(bridgeBase.replace(/\/+$/, ''), book.id, authToken);
+  if (book.id.startsWith('demo:')) return chaptersFor(book) || [];
+  const local = await loadBookContent(book.id);
+  if (local && local.length) return local;
+  const base = (bridgeBase || '').trim().replace(/\/+$/, '');
+  if (base) {
+    const remote = await fetchBookContent(base, book.id, authToken);
     if (remote && remote.length) {
       await saveBookContent(book.id, remote).catch(() => {});
       return remote;
     }
   }
-  const demo = chaptersFor(book);
-  if (demo) return demo;
-  return [fallbackChapter(book)];
+  return [];
 }
