@@ -1,0 +1,105 @@
+import type { Book, Chapter, Folder } from '../types';
+
+export type SyncSnapshot = {
+  books: Book[];
+  folders: Folder[];
+  updatedAt: number;
+};
+
+async function fetchJson<T>(
+  url: string,
+  init?: RequestInit,
+  timeoutMs = 12000
+): Promise<{ ok: boolean; status?: number; data?: T; error?: string }> {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: ctl.signal });
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      return { ok: false, status: res.status, error: '服务返回了非 JSON 内容' };
+    }
+    if (!res.ok) {
+      const msg = (json as { error?: string })?.error || `HTTP ${res.status}`;
+      return { ok: false, status: res.status, data: json as T, error: msg };
+    }
+    return { ok: true, status: res.status, data: json as T };
+  } catch (e) {
+    return { ok: false, error: e instanceof Error ? e.message : '网络请求失败' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function authHeaders(token?: string): Record<string, string> {
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+export async function pullSync(
+  base: string,
+  token?: string
+): Promise<{ ok: boolean; snapshot?: SyncSnapshot | null; updatedAt?: number; error?: string; status?: number }> {
+  const r = await fetchJson<{ ok?: boolean; state?: { books?: Book[]; folders?: Folder[] } | null; updatedAt?: number; error?: string }>(
+    `${base.replace(/\/+$/, '')}/api/sync`,
+    { headers: { Accept: 'application/json', ...authHeaders(token) } },
+    15000
+  );
+  if (!r.ok || !r.data?.ok) return { ok: false, status: r.status, error: r.error || r.data?.error || '同步失败' };
+  const state = r.data.state;
+  if (!state) return { ok: true, snapshot: null, updatedAt: r.data.updatedAt || 0 };
+  return {
+    ok: true,
+    updatedAt: r.data.updatedAt || 0,
+    snapshot: {
+      books: Array.isArray(state.books) ? state.books : [],
+      folders: Array.isArray(state.folders) ? state.folders : [],
+      updatedAt: r.data.updatedAt || 0,
+    },
+  };
+}
+
+export async function pushSync(
+  base: string,
+  books: Book[],
+  folders: Folder[],
+  token?: string
+): Promise<{ ok: boolean; updatedAt?: number; error?: string; status?: number }> {
+  const r = await fetchJson<{ ok?: boolean; updatedAt?: number; error?: string }>(
+    `${base.replace(/\/+$/, '')}/api/sync`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(token) },
+      body: JSON.stringify({ books, folders, updatedAt: Date.now() }),
+    },
+    20000
+  );
+  if (!r.ok || !r.data?.ok) return { ok: false, status: r.status, error: r.error || r.data?.error || '同步失败' };
+  return { ok: true, updatedAt: r.data.updatedAt || Date.now() };
+}
+
+export async function uploadBookContent(base: string, book: Book, chapters: Chapter[], token?: string): Promise<boolean> {
+  const r = await fetchJson<{ ok?: boolean; error?: string }>(
+    `${base.replace(/\/+$/, '')}/api/sync/books`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(token) },
+      body: JSON.stringify({ id: book.id, book, chapters }),
+    },
+    60000
+  );
+  return !!(r.ok && r.data?.ok);
+}
+
+export async function fetchBookContent(base: string, id: string, token?: string): Promise<Chapter[] | null> {
+  const params = new URLSearchParams({ id });
+  const r = await fetchJson<{ ok?: boolean; chapters?: Chapter[] }>(
+    `${base.replace(/\/+$/, '')}/api/sync/books?${params.toString()}`,
+    { headers: { Accept: 'application/json', ...authHeaders(token) } },
+    30000
+  );
+  if (!r.ok || !r.data?.ok || !Array.isArray(r.data.chapters) || !r.data.chapters.length) return null;
+  return r.data.chapters;
+}

@@ -1,0 +1,78 @@
+# 藏卷读书
+
+个人书架、EPUB / TXT 本地导入与阅读、听书与多端同步的跨端读书应用。同一套 React Native + Expo 代码可输出 **iOS / Android 原生包** 与 **Web / Windows 桌面版**。
+
+## 功能
+
+- **书架**：网格书格、文件夹、阅读进度、封面自动配色，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式。
+- **找书**：接入 zlib 书源检索与下载（由本机桥接服务或桌面版内置引擎提供）。
+- **阅读器**：分页排版、字号 / 行距 / 页边距调节、多主题、目录跳转、笔记与进度同步；本地导入 `.epub`（OPF 元数据、spine 章节、ruby 注音清理）与 `.txt`（UTF-8 / GBK 自动识别、章节自动切分）。
+- **听书**：原生端 `expo-audio` 流式播放 + `expo-speech` 系统朗读回退；支持后台播放与离线语音包。
+- **账号与同步**：书架状态、书籍正文与进度跨端同步，服务地址可在应用内配置。
+
+## 技术栈
+
+Expo SDK 58 · React Native 0.88 · React 19 · TypeScript · expo-audio / expo-speech / expo-file-system / expo-document-picker / expo-updates · Electron 45（桌面壳）· Gradle（Android）· Xcode（iOS）。
+
+## 目录结构
+
+```
+├─ App.tsx / index.ts        入口
+├─ app.config.ts             Expo 应用配置（名称、包名、插件、热更新）
+├─ src/                      业务代码
+│  ├─ api/                   桥接、账号、同步、热更新接口
+│  ├─ audio/                 听书播放与语音缓存
+│  ├─ books/                 EPUB / TXT 解析与本地存储
+│  ├─ components/            通用组件
+│  ├─ screens/               书架 / 找书 / 阅读器 / 我的
+│  └─ theme.ts / store.tsx   主题与全局状态
+├─ plugins/                  Expo config plugin（Android 明文桥接放行）
+├─ bridge/                   本地书源桥接服务（Python）
+├─ desktop/                  Windows 桌面版（Electron 壳）
+├─ public/                   Web 版静态资源与 Service Worker
+├─ android/                  expo prebuild 生成的 Android 原生工程
+├─ scripts/                  图标生成、Windows 安装包、GIF 录制等脚本
+├─ assets/                   应用图标 / 启动图等
+└─ .github/workflows/        GitHub Actions（iOS 未签名 IPA 构建）
+```
+
+## 本地开发
+
+```bash
+npm install
+npm run start          # Expo 开发服务器
+npm run android        # Android 原生调试
+npm run web            # Web 版
+npm run typecheck      # TypeScript 检查
+```
+
+真机访问本机桥接：在「我的 → 桥接地址」里填写电脑的局域网 IP（如 `http://192.168.x.x:7788`）；Android 模拟器默认 `http://10.0.2.2:7788`，iOS 模拟器默认 `http://127.0.0.1:7788`。
+
+## iOS 未签名 IPA（GitHub Actions）
+
+仓库内置工作流 `.github/workflows/ios-ipa.yml`，在 GitHub 托管的 macOS 跑机上自动完成：
+
+1. `npm ci`
+2. `npx expo prebuild --platform ios --no-install` 生成 iOS 工程
+3. `pod install`
+4. `xcodebuild archive`（关闭代码签名）
+5. 打包 `Payload/*.app` 为 `.ipa`，上传 Artifact
+
+触发方式：
+
+- 在 GitHub 仓库 **Actions → iOS IPA (unsigned) → Run workflow**；或
+- 推送 `v*` 标签（如 `git tag v0.8.5 && git push origin v0.8.5`），产物同时挂到 GitHub Release。
+
+> 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。
+
+## Android 打包
+
+```bash
+npx expo prebuild --platform android
+cd android && ./gradlew assembleRelease
+# 产物：android/app/build/outputs/apk/release/app-release.apk
+```
+
+## 许可
+
+个人项目，仅供学习交流使用。书源内容版权归原作者及出版方所有。

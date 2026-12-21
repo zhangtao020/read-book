@@ -1,0 +1,54 @@
+# Learn more https://docs.github.com/en/get-started/getting-started-with-git/ignoring-files
+
+# dependencies
+node_modules/
+
+# Expo
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+
+# Native
+.kotlin/
+*.orig.*
+*.jks
+*.p8
+*.p12
+*.key
+*.mobileprovision
+
+# Metro
+.metro-health-check*
+
+# debug
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+
+# macOS
+.DS_Store
+*.pem
+
+# local env files
+.env*.local
+
+# typescript
+*.tsbuildinfo
+
+# generated native folders
+/ios
+/android/.kotlin
+/android/.gradle
+/android/build
+/android/app/build
+/android/app/.cxx
+
+# 桥接神经语音缓存
+bridge/.tts-cache/
+
+# Windows 安装包/便携版打包输出
+release/
+
+# 讯飞超拟人凭据（app_id/api_key/api_secret + 自定义发音人表）
+bridge/.xfyun.json

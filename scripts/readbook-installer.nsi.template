@@ -1,0 +1,84 @@
+; 藏卷 Windows 安装程序模板（NSIS 3.x，Unicode）
+; 由 scripts/build-windows-installer.ps1 替换 @@...@@ 占位符后编译，不要直接改这里的绝对路径。
+
+Unicode true
+SetCompressor /SOLID lzma
+
+Name "藏卷"
+OutFile "@@OUT_FILE@@"
+InstallDir "$PROGRAMFILES64\藏卷"
+InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "InstallLocation"
+RequestExecutionLevel admin
+BrandingText "藏卷读书 v@@APP_VERSION@@"
+ShowInstDetails show
+ShowUninstDetails show
+
+VIProductVersion "@@VI_VERSION@@"
+VIAddVersionKey "ProductName" "藏卷"
+VIAddVersionKey "FileDescription" "藏卷 · 读书 App 安装程序"
+VIAddVersionKey "CompanyName" "藏卷"
+VIAddVersionKey "FileVersion" "@@VI_VERSION@@"
+VIAddVersionKey "ProductVersion" "@@VI_VERSION@@"
+VIAddVersionKey "LegalCopyright" "Copyright © 2026 藏卷"
+
+!include "MUI2.nsh"
+!include "LogicLib.nsh"
+
+!define MUI_ICON "@@ICON_FILE@@"
+!define MUI_UNICON "@@ICON_FILE@@"
+!define MUI_ABORTWARNING
+!define MUI_FINISHPAGE_RUN "$INSTDIR\藏卷.exe"
+!define MUI_FINISHPAGE_RUN_TEXT "立即启动 藏卷"
+
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_DIRECTORY
+!insertmacro MUI_PAGE_INSTFILES
+!insertmacro MUI_PAGE_FINISH
+
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+Section "藏卷" SecMain
+  SectionIn RO
+  SetOutPath "$INSTDIR"
+  SetOverwrite on
+  File /r "@@APP_DIR@@\*.*"
+
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+
+  SetShellVarContext all
+  CreateDirectory "$SMPROGRAMS\藏卷"
+  CreateShortcut "$SMPROGRAMS\藏卷\藏卷.lnk" "$INSTDIR\藏卷.exe" "" "$INSTDIR\resources\app\icon.ico" 0
+  CreateShortcut "$SMPROGRAMS\藏卷\卸载 藏卷.lnk" "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$DESKTOP\藏卷.lnk" "$INSTDIR\藏卷.exe" "" "$INSTDIR\resources\app\icon.ico" 0
+
+  SetRegView 64
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "DisplayName" "藏卷"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "DisplayVersion" "@@APP_VERSION@@"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "Publisher" "藏卷"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "DisplayIcon" "$INSTDIR\藏卷.exe"
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "NoModify" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "NoRepair" 1
+  WriteRegDWORD HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "EstimatedSize" 260000
+SectionEnd
+
+Section "Uninstall"
+  SetShellVarContext all
+  Delete "$DESKTOP\藏卷.lnk"
+  Delete "$SMPROGRAMS\藏卷\藏卷.lnk"
+  Delete "$SMPROGRAMS\藏卷\卸载 藏卷.lnk"
+  RMDir "$SMPROGRAMS\藏卷"
+
+  SetRegView 64
+  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan"
+
+  ; 结束可能仍在运行的进程，避免文件占用（卸载不删除 %APPDATA%\藏卷 里的书架和下载书籍）
+  nsExec::ExecToLog 'taskkill /F /IM "藏卷.exe"'
+  Pop $0
+  RMDir /r "$INSTDIR"
+SectionEnd

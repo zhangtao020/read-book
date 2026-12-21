@@ -1,0 +1,745 @@
+import React from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Atmosphere } from '../components/Atmosphere';
+import { GlassPanel } from '../components/Glass';
+import { Icon, type IconName } from '../components/Icon';
+import { ScreenHeader } from '../components/ScreenHeader';
+import { ThemePicker } from '../components/ThemePicker';
+import { colors, fonts, radius, readerThemes, tabular } from '../theme';
+import { PopNumber, Rise } from '../motion';
+import { useStore } from '../store';
+import { hasBookContent } from '../books/storage';
+import { enterFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
+import type { TurnMode } from '../types';
+import { useIsDesktop } from '../layout';
+
+const TURN_KEYS: { key: TurnMode; label: string }[] = [
+  { key: 'slide', label: '滑动' },
+  { key: 'cover', label: '覆盖' },
+  { key: 'fade', label: '淡入' },
+  { key: 'none', label: '无动画' },
+];
+const HAIR = StyleSheet.hairlineWidth;
+
+function formatSyncTime(ts: number | null): string {
+  if (!ts) return '尚未同步';
+  try {
+    const d = new Date(ts);
+    const now = new Date();
+    const sameDay = d.toDateString() === now.toDateString();
+    const hh = String(d.getHours()).padStart(2, '0');
+    const mm = String(d.getMinutes()).padStart(2, '0');
+    return sameDay ? `今天 ${hh}:${mm}` : `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
+  } catch {
+    return '已同步';
+  }
+}
+
+async function countOfflineReady(books: { id: string }[]): Promise<number> {
+  let n = 0;
+  for (const b of books) {
+    if (b.id.startsWith('demo:') || (await hasBookContent(b.id))) n += 1;
+  }
+  return n;
+}
+
+/** 我的：云端同步、阅读偏好、书源状态与关于；不展示桥接地址、热更新等技术调试项 */
+export function MeScreen() {
+  const {
+    prefs,
+    setPrefs,
+    bridge,
+    checkBridge,
+    syncStatus,
+    lastSyncedAt,
+    syncNow,
+    shelf,
+    folders,
+    showToast,
+    authUser,
+    logout,
+    cacheShelfOffline,
+  } = useStore();
+  const desktop = useIsDesktop();
+  const [loggingOut, setLoggingOut] = React.useState(false);
+  const [offlineBusy, setOfflineBusy] = React.useState(false);
+  const [offlineReady, setOfflineReady] = React.useState(0);
+  const initial = (authUser?.username || '藏').trim().slice(0, 1).toUpperCase();
+
+  React.useEffect(() => {
+    let cancelled = false;
+    void countOfflineReady(shelf).then((n) => {
+      if (!cancelled) setOfflineReady(n);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [shelf]);
+
+  const doLogout = async () => {
+    if (loggingOut) return;
+    setLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      setLoggingOut(false);
+    }
+  };
+  const inkOn = !!prefs.inkMode || prefs.theme === 'ink';
+  const pickerTheme = prefs.theme === 'ink' ? 'paper' : prefs.theme;
+
+  const stepFont = (d: number) => {
+    setPrefs({ fontSize: Math.max(15, Math.min(24, prefs.fontSize + d)) });
+  };
+
+  const inDesktopApp = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '');
+  const inWeb = Platform.OS === 'web';
+  const standalone = isStandalone();
+  const iosWeb = isIOSWeb();
+  const secureContext =
+    typeof window === 'undefined'
+      ? true
+      : !!window.isSecureContext ||
+        location.protocol === 'https:' ||
+        location.hostname === 'localhost' ||
+        location.hostname === '127.0.0.1';
+
+  const syncLabel =
+    syncStatus === 'syncing'
+      ? '正在同步…'
+      : syncStatus === 'synced'
+        ? '已同步'
+        : syncStatus === 'offline'
+          ? '离线，稍后自动重试'
+          : syncStatus === 'error'
+            ? '同步失败'
+            : bridge.checking
+              ? '正在连接…'
+              : bridge.ok
+                ? '已连接，等待同步'
+                : '未连接书源';
+
+  const sourceLabel = bridge.checking
+    ? '连接中…'
+    : bridge.ok
+      ? bridge.loggedIn === false
+        ? '已连接 · 需登录 zlib'
+        : `已连接 · zlib ${bridge.version || ''}`
+      : bridge.msg || '未连接';
+
+  const doSync = async () => {
+    if (syncStatus === 'syncing') return;
+    if (!bridge.ok) await checkBridge(true);
+    await syncNow(false);
+    if (bridge.ok) showToast('同步完成');
+  };
+
+  const doCacheOffline = async () => {
+    if (offlineBusy) return;
+    if (!shelf.length) {
+      showToast('书架还是空的，先导入或找一本书');
+      return;
+    }
+    setOfflineBusy(true);
+    try {
+      const res = await cacheShelfOffline();
+      const n = await countOfflineReady(shelf);
+      setOfflineReady(n);
+      if (res.failed === 0) {
+        showToast(res.downloaded > 0 ? `已下载 ${res.downloaded} 本书到本机，断网也能读` : '书架上的书都已在本机');
+      } else {
+        showToast(`已缓存 ${n}/${shelf.length} 本，${res.failed} 本暂无法下载${res.error ? `：${res.error}` : ''}`);
+      }
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '下载失败');
+    } finally {
+      setOfflineBusy(false);
+    }
+  };
+
+  const doFullscreen = async () => {
+    const r = await enterFullscreen();
+    if (!r.ok && r.message) showToast(r.message);
+    else if (r.ok) showToast('已进入全屏');
+  };
+
+  const accountSection = (
+    <>
+      <SectionLabel desk={desktop} label="账号" right="已登录" />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <View style={styles.accountRow}>
+          <View style={styles.accountAvatar}>
+            <Text style={styles.accountAvatarTxt}>{initial}</Text>
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.accountName} numberOfLines={1} testID="account-username">
+              {authUser?.username || '未登录'}
+            </Text>
+            <Text style={styles.accountSub} numberOfLines={1}>
+              书架、进度与书籍正文按账号同步
+            </Text>
+          </View>
+          <Pressable
+            testID="logout-button"
+            onPress={() => void doLogout()}
+            disabled={loggingOut}
+            accessibilityRole="button"
+            accessibilityLabel="退出登录"
+            style={({ pressed }) => [styles.logoutBtn, (pressed || loggingOut) && { opacity: 0.7 }]}
+          >
+            <Text style={styles.logoutTxt}>{loggingOut ? '退出中' : '退出登录'}</Text>
+          </Pressable>
+        </View>
+      </GlassPanel>
+    </>
+  );
+
+  const syncSection = (
+    <>
+      <SectionLabel desk={desktop} label="云端同步" right={syncStatus === 'synced' ? '已开启' : ''} />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <View style={styles.syncHero}>
+          <View style={styles.syncHeroIcon}>
+            <Icon name="sync" size={20} color={colors.tint} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.syncHeroTitle}>{syncLabel}</Text>
+            <Text style={styles.syncHeroSub} numberOfLines={1}>
+              {lastSyncedAt ? `上次同步：${formatSyncTime(lastSyncedAt)}` : '书架、文件夹与进度会自动同步'}
+            </Text>
+          </View>
+          <Pressable
+            onPress={doSync}
+            disabled={syncStatus === 'syncing'}
+            style={({ pressed }) => [styles.syncBtn, (pressed || syncStatus === 'syncing') && { opacity: 0.75 }]}
+            accessibilityRole="button"
+            accessibilityLabel="立即同步"
+          >
+            <Text style={styles.syncBtnTxt}>{syncStatus === 'syncing' ? '同步中' : '立即同步'}</Text>
+          </Pressable>
+        </View>
+        <View style={styles.syncStatsRow}>
+          <View style={styles.syncStat}>
+            <Text style={styles.syncStatNum}>{shelf.length}</Text>
+            <Text style={styles.syncStatLab}>书架书籍</Text>
+          </View>
+          <View style={styles.syncStatDivider} />
+          <View style={styles.syncStat}>
+            <Text style={styles.syncStatNum}>{folders.length}</Text>
+            <Text style={styles.syncStatLab}>文件夹</Text>
+          </View>
+          <View style={styles.syncStatDivider} />
+          <View style={styles.syncStat}>
+            <Text style={styles.syncStatNum}>
+              {shelf.filter((b) => (b.progress ?? 0) > 0).length}
+            </Text>
+            <Text style={styles.syncStatLab}>在读/读完</Text>
+          </View>
+        </View>
+        <Row
+          icon="plug"
+          title={bridge.checking ? '正在测试书源…' : '书源状态'}
+          value={sourceLabel}
+          onPress={() => checkBridge(false)}
+          last
+        />
+      </GlassPanel>
+    </>
+  );
+
+  const offlineSection = (
+    <>
+      <SectionLabel
+        desk={desktop}
+        label="离线阅读"
+        right={shelf.length > 0 && offlineReady >= shelf.length ? '已全部缓存' : ''}
+      />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <View style={styles.syncHero}>
+          <View style={styles.syncHeroIcon}>
+            <Icon name="download" size={20} color={colors.tint} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.syncHeroTitle} testID="offline-status">
+              {offlineBusy ? '正在下载到本机…' : `${offlineReady} / ${shelf.length} 本已在本机`}
+            </Text>
+            <Text style={styles.syncHeroSub} numberOfLines={2}>
+              正文与离线语音保存在本机，断网也能打开阅读
+            </Text>
+          </View>
+          <Pressable
+            testID="offline-download-button"
+            onPress={() => void doCacheOffline()}
+            disabled={offlineBusy || !shelf.length}
+            accessibilityRole="button"
+            accessibilityLabel="下载书架全部书籍到本机"
+            style={({ pressed }) => [
+              styles.syncBtn,
+              (pressed || offlineBusy || !shelf.length) && { opacity: 0.72 },
+            ]}
+          >
+            <Text style={styles.syncBtnTxt}>{offlineBusy ? '下载中' : '下载到本机'}</Text>
+          </Pressable>
+        </View>
+        {inWeb && !secureContext ? (
+          <Text style={styles.inkHint}>
+            当前是 HTTP 访问，浏览器不允许缓存离线页面；请改用 HTTPS 地址打开（iPhone Safari 需 HTTPS 才能离线启动）。
+          </Text>
+        ) : (
+          <Text style={styles.inkHint}>
+            {inWeb
+              ? '正文存进本机 IndexedDB，页面壳由离线缓存托管；离线语音在阅读器「听书」面板下载。iPhone 建议「分享 → 添加到主屏幕」，离线更稳定。'
+              : '导入的书已自动存在本机；从云端同步来的书可在这里把正文缓存到本机。'}
+          </Text>
+        )}
+      </GlassPanel>
+    </>
+  );
+
+  const displaySection = (
+    <>
+      <SectionLabel desk={desktop} label="显示模式" right={inkOn ? '已开启' : ''} />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <Row icon="pages" title="全局墨水屏" last>
+          <Pressable
+            onPress={() => {
+              const next = !inkOn;
+              setPrefs({ inkMode: next, theme: pickerTheme });
+              showToast(next ? '已开启全局墨水屏' : '已关闭全局墨水屏');
+            }}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: inkOn }}
+            accessibilityLabel="全局墨水屏"
+            style={[styles.switchTrack, inkOn && styles.switchTrackOn]}
+          >
+            <View style={[styles.switchThumb, inkOn && styles.switchThumbOn]} />
+          </Pressable>
+        </Row>
+        <Text style={styles.inkHint}>
+          颗粒纸面 + 灰阶墨色，书架、找书、我的、阅读器与弹窗全部呈现电纸书质感
+        </Text>
+      </GlassPanel>
+    </>
+  );
+
+  const prefsSection = (
+    <>
+      <SectionLabel desk={desktop} label="阅读偏好" />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <Row icon="type" title="字号">
+          <View style={styles.stepper}>
+            <Pressable style={styles.stepBtn} onPress={() => stepFont(-1)} accessibilityRole="button" accessibilityLabel="减小字号">
+              <Icon name="minus" size={16} color={colors.ink} />
+            </Pressable>
+            <PopNumber value={prefs.fontSize} style={styles.stepVal} />
+            <Pressable style={styles.stepBtn} onPress={() => stepFont(1)} accessibilityRole="button" accessibilityLabel="增大字号">
+              <Icon name="plus" size={16} color={colors.ink} />
+            </Pressable>
+          </View>
+        </Row>
+        <Row icon="moon" title="阅读主题" last>
+          <Text style={styles.themeLabel}>{inkOn ? '墨水屏（全局）' : readerThemes[pickerTheme].label}</Text>
+        </Row>
+        <View style={styles.themePickerWrap}>
+          <ThemePicker
+            value={inkOn ? undefined : pickerTheme}
+            onChange={(k) => setPrefs({ theme: k, inkMode: false })}
+          />
+        </View>
+        <Row icon="pages" title="翻页方式" last={inDesktopApp || !inWeb || standalone}>
+          <View style={styles.turns}>
+            {TURN_KEYS.map((t) => {
+              const on = prefs.turn === t.key;
+              return (
+                <Pressable
+                  key={t.key}
+                  style={[styles.turnChip, on && styles.turnChipOn]}
+                  onPress={() => setPrefs({ turn: t.key })}
+                  accessibilityRole="button"
+                  accessibilityState={{ selected: on }}
+                  accessibilityLabel={`翻页 ${t.label}`}
+                >
+                  <Text style={[styles.turnText, on && styles.turnTextOn]}>{t.label}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </Row>
+        {inWeb && !standalone ? (
+          <Row
+            icon="fullscreen"
+            title={iosWeb ? '添加到主屏幕全屏' : '浏览器全屏'}
+            value={iosWeb ? 'iPhone 见下方说明' : '隐藏地址栏'}
+            onPress={doFullscreen}
+            last
+          />
+        ) : null}
+      </GlassPanel>
+      {inWeb && iosWeb && !standalone ? (
+        <View style={[styles.hint, desktop && styles.hintDesk]}>
+          <Text style={styles.hintText}>
+            在 Safari 点底部「分享 → 添加到主屏幕」，之后从桌面图标打开，就能全屏阅读并隐藏浏览器地址栏与输入栏。
+          </Text>
+        </View>
+      ) : null}
+    </>
+  );
+
+  const aboutSection = (
+    <>
+      <SectionLabel desk={desktop} label="关于" />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <Row title="版本" value="0.8.5" />
+        <Row title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
+        <Row title="书源" value="zlib 内置" last />
+      </GlassPanel>
+      <Text style={[styles.tailHint, desktop && styles.tailHintDesk]}>
+        在一端导入或下载的书、文件夹与阅读进度，会自动同步到同一服务地址；换设备打开同一网址即可接着读。
+      </Text>
+    </>
+  );
+
+  return (
+    <View style={{ flex: 1 }}>
+      <Atmosphere mode="quiet" />
+      <ScrollView
+        style={{ flex: 1 }}
+        contentContainerStyle={[styles.content, desktop && styles.contentDesk]}
+        showsVerticalScrollIndicator={false}
+      >
+        {desktop ? (
+          <Rise style={styles.deskHead} distance={6} duration={360}>
+            <View>
+              <Text style={styles.deskTitle} accessibilityRole="header">
+                我的
+              </Text>
+              <Text style={styles.deskSub}>阅读偏好 · 书源</Text>
+            </View>
+          </Rise>
+        ) : (
+          <Rise distance={6} duration={360}>
+            <ScreenHeader title="我的" sub="阅读偏好 · 书源" />
+          </Rise>
+        )}
+
+        {desktop ? (
+          <View style={styles.cols}>
+            <View style={styles.col}>
+              <Rise delay={40}>{accountSection}</Rise>
+              <Rise delay={60}>{syncSection}</Rise>
+              <Rise delay={80}>{offlineSection}</Rise>
+              <Rise delay={100}>{displaySection}</Rise>
+              <Rise delay={160}>{aboutSection}</Rise>
+            </View>
+            <View style={styles.col}>
+              <Rise delay={110}>{prefsSection}</Rise>
+            </View>
+          </View>
+        ) : (
+          <>
+            <Rise delay={40}>{accountSection}</Rise>
+            <Rise delay={60}>{syncSection}</Rise>
+            <Rise delay={80}>{offlineSection}</Rise>
+            <Rise delay={100}>{displaySection}</Rise>
+            <Rise delay={110}>{prefsSection}</Rise>
+            <Rise delay={160}>{aboutSection}</Rise>
+          </>
+        )}
+      </ScrollView>
+    </View>
+  );
+}
+
+function SectionLabel({ label, right, desk }: { label: string; right?: string; desk?: boolean }) {
+  return (
+    <View style={[styles.secLabel, desk && styles.secLabelDesk]}>
+      <Text style={styles.secText}>{label}</Text>
+      {right ? <Text style={styles.secRight}>{right}</Text> : null}
+    </View>
+  );
+}
+
+function Row({
+  icon,
+  title,
+  value,
+  onPress,
+  last,
+  children,
+}: {
+  icon?: IconName;
+  title: string;
+  value?: string;
+  onPress?: () => void;
+  last?: boolean;
+  children?: React.ReactNode;
+}) {
+  const inner = (
+    <>
+      {icon ? (
+        <View style={styles.iconCol}>
+          <Icon name={icon} size={18} color={colors.ink2} />
+        </View>
+      ) : null}
+      <Text style={styles.rowTitle} numberOfLines={1}>
+        {title}
+      </Text>
+      {children ? (
+        <View style={styles.rowRight}>{children}</View>
+      ) : value !== undefined ? (
+        <Text style={styles.rowValue} numberOfLines={1}>
+          {value}
+        </Text>
+      ) : null}
+      {onPress ? <Icon name="chevron" size={14} color={colors.ink3} strokeWidth={2} /> : null}
+      {!last ? <View style={styles.sep} /> : null}
+    </>
+  );
+
+  if (onPress) {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        style={({ pressed }) => [styles.row, pressed && { backgroundColor: 'rgba(17,17,19,0.04)' }]}
+      >
+        {inner}
+      </Pressable>
+    );
+  }
+  return <View style={styles.row}>{inner}</View>;
+}
+
+const styles = StyleSheet.create({
+  content: { paddingBottom: 140 },
+  contentDesk: {
+    width: '100%',
+    maxWidth: 1120,
+    alignSelf: 'center',
+    paddingHorizontal: 40,
+    paddingTop: 28,
+    paddingBottom: 64,
+  },
+  deskHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  deskTitle: {
+    fontFamily: fonts.sans,
+    fontSize: 32,
+    lineHeight: 39,
+    fontWeight: '600',
+    letterSpacing: -0.4,
+    color: colors.ink,
+  },
+  deskSub: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 20, color: colors.ink2, marginTop: 4 },
+  deskTools: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  cols: { flexDirection: 'row', alignItems: 'flex-start', gap: 28, marginTop: 4 },
+  col: { flex: 1, minWidth: 0 },
+  secLabelDesk: { paddingHorizontal: 4, marginTop: 26 },
+  panelDesk: { marginHorizontal: 0 },
+  hintDesk: { paddingHorizontal: 8 },
+  secLabel: {
+    paddingHorizontal: 20,
+    marginTop: 24,
+    marginBottom: 8,
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    alignItems: 'center',
+  },
+  secText: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.ink2 },
+  secRight: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.tint, fontWeight: '600' },
+  panel: { marginHorizontal: 16 },
+  accountRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+  },
+  accountAvatar: {
+    width: 42,
+    height: 42,
+    borderRadius: 21,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  accountAvatarTxt: {
+    fontFamily: fonts.sans,
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: '700',
+    color: colors.cream,
+  },
+  accountName: {
+    fontFamily: fonts.sans,
+    fontSize: 16.5,
+    lineHeight: 22,
+    fontWeight: '600',
+    color: colors.ink,
+  },
+  accountSub: {
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 17,
+    color: colors.ink2,
+    marginTop: 2,
+  },
+  logoutBtn: {
+    height: 34,
+    paddingHorizontal: 12,
+    borderRadius: radius.pill,
+    borderWidth: 0.75,
+    borderColor: colors.hairline,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  logoutTxt: {
+    fontFamily: fonts.sans,
+    fontSize: 13,
+    lineHeight: 18,
+    fontWeight: '600',
+    color: colors.ink2,
+  },
+  syncHero: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 16,
+    paddingBottom: 12,
+  },
+  syncHeroIcon: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  syncHeroTitle: { fontFamily: fonts.sans, fontSize: 16, lineHeight: 22, fontWeight: '700', color: colors.ink },
+  syncHeroSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.ink2, marginTop: 2 },
+  syncBtn: {
+    height: 36,
+    paddingHorizontal: 12,
+    borderRadius: radius.pill,
+    backgroundColor: colors.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  syncBtnTxt: { fontFamily: fonts.sans, fontSize: 13, fontWeight: '600', color: colors.cream, ...tabular },
+  syncStatsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginHorizontal: 16,
+    marginBottom: 8,
+    paddingVertical: 10,
+    borderRadius: radius.tile,
+    backgroundColor: colors.well,
+  },
+  syncStat: { flex: 1, alignItems: 'center', gap: 2 },
+  syncStatNum: { fontFamily: fonts.sans, fontSize: 18, lineHeight: 23, fontWeight: '700', color: colors.ink, ...tabular },
+  syncStatLab: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 16, color: colors.ink2 },
+  syncStatDivider: { width: HAIR, height: 24, backgroundColor: colors.hairline },
+  row: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    minHeight: 54,
+    paddingHorizontal: 18,
+    paddingVertical: 12,
+  },
+  iconCol: { width: 30, alignItems: 'flex-start' },
+  rowTitle: { fontFamily: fonts.sans, fontSize: 16.5, lineHeight: 23, fontWeight: '500', color: colors.ink },
+  rowValue: {
+    flex: 1,
+    textAlign: 'right',
+    fontFamily: fonts.sans,
+    fontSize: 15,
+    lineHeight: 21,
+    color: colors.ink2,
+    ...tabular,
+  },
+  rowRight: { flex: 1, alignItems: 'flex-end' },
+  sep: {
+    position: 'absolute',
+    left: 60,
+    right: 0,
+    bottom: 0,
+    height: HAIR,
+    backgroundColor: colors.hairline,
+  },
+  themeLabel: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, color: colors.ink2, fontWeight: '500' },
+  switchTrack: {
+    width: 48,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.well,
+    borderWidth: 0.75,
+    borderColor: colors.hairline,
+    padding: 2,
+    justifyContent: 'center',
+  },
+  switchTrackOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  switchThumb: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: colors.glass,
+    shadowColor: '#000',
+    shadowOpacity: 0.12,
+    shadowRadius: 2,
+    shadowOffset: { width: 0, height: 1 },
+  },
+  switchThumbOn: { alignSelf: 'flex-end', backgroundColor: colors.cream },
+  inkHint: {
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.ink2,
+    paddingHorizontal: 18,
+    paddingBottom: 14,
+    marginTop: -6,
+  },
+  themePickerWrap: {
+    paddingHorizontal: 14,
+    paddingTop: 2,
+    paddingBottom: 14,
+    backgroundColor: colors.glass,
+  },
+  stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  stepBtn: {
+    width: 32,
+    height: 32,
+    borderRadius: 16,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stepVal: { width: 40, textAlign: 'center', fontFamily: fonts.sans, fontSize: 17, lineHeight: 23, color: colors.ink, ...tabular },
+  turns: { flexDirection: 'row', alignItems: 'center', gap: 4 },
+  turnChip: {
+    height: 32,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  turnChipOn: { backgroundColor: colors.ink },
+  turnText: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, fontWeight: '500', color: colors.ink2 },
+  turnTextOn: { color: '#FFFFFF', fontWeight: '600' },
+  hint: { paddingHorizontal: 24, marginTop: 10, gap: 8 },
+  hintText: { fontFamily: fonts.sans, fontSize: 13.5, lineHeight: 20, color: colors.ink2 },
+  tailHint: {
+    paddingHorizontal: 24,
+    marginTop: 16,
+    fontFamily: fonts.sans,
+    fontSize: 13.5,
+    lineHeight: 20,
+    color: colors.ink2,
+  },
+  tailHintDesk: { paddingHorizontal: 8 },
+});

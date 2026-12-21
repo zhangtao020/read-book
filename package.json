@@ -1,0 +1,49 @@
+{
+  "name": "cangjuan-reader",
+  "version": "0.8.5",
+  "main": "index.ts",
+  "dependencies": {
+    "@expo/metro-runtime": "~58.0.19",
+    "@react-native-async-storage/async-storage": "2.2.0",
+    "@tweenjs/tween.js": "^25.0.0",
+    "animejs": "^5.1.0",
+    "expo": "~58.1.4",
+    "expo-audio": "~58.0.12",
+    "expo-document-picker": "~58.0.5",
+    "expo-file-system": "~58.0.18",
+    "expo-linear-gradient": "~58.0.4",
+    "expo-speech": "~58.0.4",
+    "expo-status-bar": "~58.0.6",
+    "expo-updates": "~58.0.24",
+    "jszip": "^3.10.2",
+    "lottie-web": "^5.13.0",
+    "ola": "^1.2.2",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-native": "0.88.2",
+    "react-native-safe-area-context": "~5.11.1",
+    "react-native-svg": "15.16.0",
+    "react-native-web": "^0.21.4",
+    "shifty": "^3.0.6"
+  },
+  "devDependencies": {
+    "@types/react": "~19.3.0",
+    "gifenc": "^1.0.3",
+    "jpeg-js": "^0.4.4",
+    "pe-library": "^2.0.3",
+    "playwright-core": "^1.66.1",
+    "resedit": "^3.1.1",
+    "typescript": "~6.0.3"
+  },
+  "scripts": {
+    "start": "expo start",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "web": "expo start --web",
+    "export:web": "expo export --platform web",
+    "typecheck": "tsc --noEmit",
+    "bridge": "python3 bridge/zlib-bridge.py",
+    "gif": "node scripts/record-gif.mjs"
+  },
+  "private": true
+}

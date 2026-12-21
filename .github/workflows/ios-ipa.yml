@@ -1,0 +1,130 @@
+# 在 GitHub Actions 的 macOS 跑机上打 iOS 未签名 IPA（无需任何 Secret / 证书）
+# 触发方式：GitHub 网页 Actions 页手动运行（workflow_dispatch），或推送 v* 标签
+name: iOS IPA (unsigned)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+# 公开仓库最小权限：默认只读；打 tag 时允许写 Release 附件
+permissions:
+  contents: write
+
+concurrency:
+  group: ios-ipa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    # 公开仓库使用 GitHub 托管 macOS 跑机不消耗免费额度
+    runs-on: macos-latest
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Select Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "== 已安装的 Xcode =="
+          ls -d /Applications/Xcode*.app || true
+          if [ -d /Applications/Xcode.app ]; then
+            sudo xcode-select -s /Applications/Xcode.app
+          else
+            LATEST=$(ls -d /Applications/Xcode*.app | sort -V | tail -n 1)
+            sudo xcode-select -s "$LATEST"
+          fi
+          xcodebuild -version
+          pod --version || true
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      # app.config.ts 的 name 是中文「藏卷」，Expo 会把它清洗成 app，
+      # 因此生成的工程是 ios/app.xcodeproj + ios/app.xcworkspace，scheme 为 app。
+      # 这里不加 --clean：避免误删仓库里已提交的 android/ 目录。
+      - name: Expo prebuild (iOS)
+        env:
+          CI: '1'
+          EXPO_NO_TELEMETRY: '1'
+        run: npx expo prebuild --platform ios --no-install
+
+      - name: Install CocoaPods
+        working-directory: ios
+        run: pod install --repo-update
+
+      - name: Archive (unsigned)
+        shell: bash
+        run: |
+          set -euo pipefail
+          WORKSPACE=$(find ios -maxdepth 1 -name '*.xcworkspace' | head -n 1)
+          if [ -z "$WORKSPACE" ]; then
+            echo "::error::没有找到 ios/*.xcworkspace"
+            exit 1
+          fi
+          # 动态取 scheme（排除 Pods-*），不依赖工程名
+          SCHEME=$(xcodebuild -workspace "$WORKSPACE" -list -json \
+            | ruby -rjson -e 'puts JSON.parse(STDIN.read)["workspace"]["schemes"].reject { |s| s.start_with?("Pods") }.first')
+          echo "workspace=$WORKSPACE scheme=$SCHEME"
+          xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            archive \
+            -quiet \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ENABLE_USER_SCRIPT_SANDBOXING=NO
+
+      - name: Package IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP=$(find "$RUNNER_TEMP/App.xcarchive/Products/Applications" -maxdepth 1 -name '*.app' | head -n 1)
+          if [ -z "$APP" ]; then
+            echo "::error::归档里没有找到 .app"
+            exit 1
+          fi
+          VERSION=$(node -p "require('./package.json').version")
+          IPA="build/cangjuan-reader-${VERSION}-unsigned.ipa"
+          mkdir -p build "$RUNNER_TEMP/ipa/Payload"
+          ditto "$APP" "$RUNNER_TEMP/ipa/Payload/$(basename "$APP")"
+          (cd "$RUNNER_TEMP/ipa" && ditto -c -k --sequesterRsrc --keepParent Payload "$GITHUB_WORKSPACE/$IPA")
+          ls -lh "$IPA"
+          unzip -l "$IPA" | head -n 20
+          echo "IPA_PATH=$IPA" >> "$GITHUB_OUTPUT"
+        id: package
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: cangjuan-reader-ios-unsigned-${{ github.run_number }}
+          path: ${{ steps.package.outputs.IPA_PATH }}
+          if-no-files-found: error
+          retention-days: 14
+
+      # 推送 v* 标签时，顺手挂到 GitHub Release（公开仓库可直接下载）
+      - name: Upload to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --title "藏卷 $TAG" --generate-notes
+          gh release upload "$TAG" ${{ steps.package.outputs.IPA_PATH }} --clobber

@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="%LANG_ISO_CODE%">
+  <head>
+    <meta charset="utf-8" />
+    <meta httpEquiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1.0, minimum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="藏卷" />
+    <meta name="theme-color" content="#F4F2ED" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <title>%WEB_TITLE%</title>
+    <!-- The `react-native-web` recommended style reset: https://necolas.github.io/react-native-web/docs/setup/#root-element -->
+    <style id="expo-reset">
+      /* These styles make the body full-height; 100dvh avoids mobile browser toolbar overlap */
+      html,
+      body {
+        height: 100%;
+        height: 100dvh;
+        background-color: #F4F2ED;
+        touch-action: manipulation;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        overscroll-behavior: none;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-touch-callout: none;
+        -webkit-user-select: none;
+        user-select: none;
+      }
+      /* 输入框仍允许长按选择 / 粘贴 */
+      input,
+      textarea {
+        -webkit-user-select: text;
+        user-select: text;
+        -webkit-touch-callout: default;
+      }
+      /* These styles make the root element full-height */
+      #root {
+        display: flex;
+        height: 100%;
+        flex: 1;
+      }
+      /* 全局墨水屏模式：灰阶 + 轻微纸面亮度校正；颗粒纹理由 InkGrain 覆盖层提供 */
+      html.cangjuan-ink {
+        background-color: #E9E8E4 !important;
+        filter: grayscale(1) contrast(1.02) brightness(0.96);
+      }
+      html.cangjuan-ink body,
+      html.cangjuan-ink #root {
+        background-color: #E9E8E4 !important;
+      }
+    </style>
+  </head>
+
+  <body>
+    <!-- Use static rendering with Expo Router to support running without JavaScript. -->
+    <noscript>你需要开启 JavaScript 才能使用藏卷读书。</noscript>
+    <!-- 禁止页面缩放 / 长按菜单（输入框与链接保持可用） -->
+    <script>
+      (function () {
+        var stop = function (e) {
+          e.preventDefault();
+        };
+        document.addEventListener('gesturestart', stop, { passive: false });
+        document.addEventListener('gesturechange', stop, { passive: false });
+        document.addEventListener('gestureend', stop, { passive: false });
+        document.addEventListener(
+          'touchmove',
+          function (e) {
+            if (e.touches && e.touches.length > 1) e.preventDefault();
+          },
+          { passive: false }
+        );
+        document.addEventListener(
+          'contextmenu',
+          function (e) {
+            var tag = ((e.target && e.target.tagName) || '').toUpperCase();
+            if (tag !== 'INPUT' && tag !== 'TEXTAREA') e.preventDefault();
+          },
+          { passive: false }
+        );
+      })();
+    </script>
+    <!-- The root element for your Expo app. -->
+    <div id="root"></div>
+  </body>
+</html>

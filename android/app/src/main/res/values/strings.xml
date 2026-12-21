@@ -1,0 +1,4 @@
+<resources>
+  <string name="app_name">藏卷</string>
+  <string name="expo_runtime_version" translatable="false">0.6.0</string>
+</resources>

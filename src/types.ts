@@ -1,0 +1,72 @@
+export type CoverPalette = { bg: string; fg: string };
+
+export type Book = {
+  id: string;
+  title: string;
+  author: string;
+  year: string;
+  lang: string;
+  ext: string;
+  size: string;
+  pages?: number | string;
+  pub?: string;
+  blurb?: string;
+  cv: CoverPalette;
+  /** 0–100，仅书架上的书有 */
+  progress?: number;
+  /** 当前章节标题，用于「继续阅读」 */
+  at?: string;
+  /** 来源：内置演示 / 本机导入 / zlib 搜索结果 */
+  source?: 'demo' | 'local' | 'zlib';
+  /** 本地导入书籍的正文字数 */
+  chars?: number;
+  /** 最近一次阅读进度更新时间（毫秒），用于多端同步冲突合并 */
+  progressAt?: number;
+};
+
+/** 书架文件夹：只保存书籍 id 引用，书籍本体仍在书架上 */
+export type Folder = {
+  id: string;
+  name: string;
+  bookIds: string[];
+  createdAt: number;
+};
+
+export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
+
+export type Chapter = {
+  t: string;
+  meta: string;
+  ps: string[];
+};
+
+export type TabKey = 'shelf' | 'search' | 'me';
+
+/** 阅读主题：原纸 / 米黄 / 护眼豆沙绿 / 夜间（墨水屏为独立全局模式） */
+export type ReaderThemeKey = 'paper' | 'sepia' | 'eye' | 'ink' | 'night';
+
+/** 翻页方式：滑动 / 覆盖 / 淡入 / 无动画 */
+export type TurnMode = 'slide' | 'cover' | 'fade' | 'none';
+
+export type ReaderPrefs = {
+  fontSize: number;
+  /** 阅读主题（原纸 / 米黄 / 护眼绿 / 夜间；旧数据 ink 会迁移到 inkMode） */
+  theme: ReaderThemeKey;
+  /** 全局墨水屏模式：整个应用切换为颗粒纸面 + 灰阶墨色 */
+  inkMode: boolean;
+  /** 章节翻页过渡方式，默认滑动 */
+  turn: TurnMode;
+  /** 听书音色（Edge 神经语音 id） */
+  voice: string;
+  /** 听书语速倍率：0.5–2.0×（步进 0.05×，听书面板滑杆），1 为原速 */
+  ttsRate: number;
+};
+
+export type BridgeState = {
+  base: string;
+  ok: boolean;
+  checking: boolean;
+  msg: string;
+  version: string;
+  loggedIn: boolean | null;
+};
