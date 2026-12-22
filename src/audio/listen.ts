@@ -8,9 +8,15 @@
  *   3. Web 端内存缓存已解码音频（LRU）；同一句（音色 + 语速 + 文本）不重复合成。
  */
 import { Platform } from 'react-native';
-import { createAudioPlayer, type AudioPlayer } from 'expo-audio';
+import {
+  clearPreloadedSource,
+  createAudioPlayer,
+  preload,
+  setAudioModeAsync,
+  type AudioPlayer,
+} from 'expo-audio';
 import * as Speech from 'expo-speech';
-import { edgeRate, voiceEngine, type TtsChunk } from './voices';
+import { edgeRate, voiceEngine, voiceName, type TtsChunk } from './voices';
 import { fetchTtsBytes } from './ttsFetch';
 import { getCachedAudio, putCachedAudio } from './audioCache';
 
@@ -20,6 +26,9 @@ export type ListenOptions = {
   base: string;
   voice: string;
   rate: number;
+  /** 锁屏 / 通知栏展示用：书名与章节名（原生端后台播放） */
+  bookTitle?: string;
+  chapterTitle?: string;
 };
 
 export type ListenHandlers = {
@@ -60,6 +69,9 @@ export class ListenEngine {
   private nativePlayer: AudioPlayer | null = null;
   private nativeSub: { remove: () => void } | null = null;
   private nativePlaying = false;
+  private nativeAudioConfigured = false;
+  private nativeLockScreen = false;
+  private nativePreloaded = new Set<string>();
   /** 当前真正在出声的通道：暂停/恢复必须作用在对应的播放器上（避免回退系统朗读时还去动 Audio 元素） */
   private activeSource: 'web-audio' | 'native-audio' | 'web-speech' | 'native-speech' | null = null;
 
@@ -179,11 +191,14 @@ export class ListenEngine {
       this.mode = 'neural';
       this.speaking = false;
     }
+    if (Platform.OS !== 'web') this.updateNativeLockScreen();
   }
 
   stop() {
     this.token += 1;
     this.haltAudio();
+    this.clearNativeLockScreen();
+    this.clearNativePreloads();
     // 主动停止时挂起 AudioContext 省电；下次点击播放属于用户手势，unlockWebAudio 里再 resume
     try {
       const p = this.webCtx?.suspend();
@@ -223,6 +238,7 @@ export class ListenEngine {
 
   private haltAudio() {
     this.stopWebAudio();
+    this.clearNativeLockScreen();
     if (this.nativeSub) {
       try {
         this.nativeSub.remove();
@@ -309,12 +325,119 @@ export class ListenEngine {
     return `${this.opts.base}/api/tts?${qs}`;
   }
 
+  /**
+   * 原生端音频会话：允许静音键下播放、切后台/锁屏继续播，
+   * 并以 doNotMix 独占音频焦点，锁屏媒体控制才会绑定到当前播放器。
+   */
+  private async configureNativeAudioMode(): Promise<void> {
+    if (Platform.OS === 'web' || this.nativeAudioConfigured) return;
+    try {
+      await setAudioModeAsync({
+        playsInSilentMode: true,
+        shouldPlayInBackground: true,
+        interruptionMode: 'doNotMix',
+        allowsRecording: false,
+        shouldRouteThroughEarpiece: false,
+      });
+      this.nativeAudioConfigured = true;
+    } catch {
+      // 配置失败仍尝试播放；部分系统版本可能不允许某些组合
+    }
+  }
+
+  private nativeLockScreenMetadata() {
+    const book = this.opts.bookTitle?.trim() || '';
+    const chapter = this.opts.chapterTitle?.trim() || '';
+    const voice = voiceName(this.opts.voice) || '朗读';
+    const artist = [chapter, voice].filter(Boolean).join(' · ') || '藏卷听书';
+    return {
+      title: book || chapter || '藏卷听书',
+      artist,
+      albumTitle: '藏卷听书',
+    };
+  }
+
+  private activateNativeLockScreen(player: AudioPlayer): void {
+    const metadata = this.nativeLockScreenMetadata();
+    try {
+      if (!this.nativeLockScreen) {
+        player.setActiveForLockScreen(true, metadata, {
+          isLiveStream: true,
+          showSeekForward: false,
+          showSeekBackward: false,
+          showNextTrack: false,
+          showPreviousTrack: false,
+        });
+        this.nativeLockScreen = true;
+      } else {
+        player.updateLockScreenMetadata(metadata);
+      }
+    } catch {
+      // 锁屏控制不可用不影响听书
+    }
+  }
+
+  private updateNativeLockScreen(): void {
+    if (!this.nativeLockScreen || !this.nativePlayer) return;
+    try {
+      this.nativePlayer.updateLockScreenMetadata(this.nativeLockScreenMetadata());
+    } catch {
+      // 忽略
+    }
+  }
+
+  private clearNativeLockScreen(): void {
+    if (!this.nativeLockScreen) return;
+    try {
+      this.nativePlayer?.clearLockScreenControls();
+    } catch {
+      // 忽略
+    }
+    this.nativeLockScreen = false;
+  }
+
+  /** 预取下一句原生音频，避免锁屏/后台切句时等待网络，同时限制缓存数量 */
+  private preloadNativeUrl(url: string): void {
+    if (Platform.OS === 'web' || this.nativePreloaded.has(url)) return;
+    this.nativePreloaded.add(url);
+    if (this.nativePreloaded.size > 6) {
+      const oldest = this.nativePreloaded.values().next().value as string | undefined;
+      if (oldest) {
+        this.nativePreloaded.delete(oldest);
+        try {
+          void clearPreloadedSource({ uri: oldest }).catch(() => {});
+        } catch {
+          // 忽略
+        }
+      }
+    }
+    try {
+      void preload({ uri: url }, { preferredForwardBufferDuration: 12 }).catch(() => {});
+    } catch {
+      // 忽略
+    }
+  }
+
+  private clearNativePreloads(): void {
+    for (const url of this.nativePreloaded) {
+      try {
+        void clearPreloadedSource({ uri: url }).catch(() => {});
+      } catch {
+        // 忽略
+      }
+    }
+    this.nativePreloaded.clear();
+  }
+
   /** 原生端主循环：expo-audio 流式播放桥接 mp3，失败回退 expo-speech 系统朗读 */
   private async loopNative(token: number) {
+    await this.configureNativeAudioMode();
+    if (token !== this.token) return;
     while (token === this.token) {
       if (this.idx >= this.queue.length) {
         if (token !== this.token) return;
         this.token += 1;
+        this.clearNativeLockScreen();
         this.setPhase('idle');
         this.handlers?.onFinish();
         return;
@@ -325,11 +448,14 @@ export class ListenEngine {
 
       let played = false;
       if (this.mode === 'neural') {
+        const next = this.queue[this.idx + 1];
+        if (next) this.preloadNativeUrl(this.ttsUrl(next.text));
         played = await this.playNativeUrl(this.ttsUrl(chunk.text), token);
       }
       if (token !== this.token) return;
 
       if (!played) {
+        this.clearNativeLockScreen();
         if (!this.speaking) {
           this.speaking = true;
           this.mode = 'system';
@@ -351,6 +477,7 @@ export class ListenEngine {
   private playNativeUrl(url: string, token: number): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       let settled = false;
+      let started = false;
       let loadTimer: ReturnType<typeof setTimeout> | null = null;
       const cleanup = () => {
         if (loadTimer) clearTimeout(loadTimer);
@@ -374,7 +501,14 @@ export class ListenEngine {
       };
       let player: AudioPlayer;
       try {
-        if (!this.nativePlayer) this.nativePlayer = createAudioPlayer(null, { updateInterval: 150 });
+        if (!this.nativePlayer) {
+          this.nativePlayer = createAudioPlayer(null, {
+            updateInterval: 150,
+            keepAudioSessionActive: true,
+            preferredForwardBufferDuration: 10,
+            allowsExternalPlayback: false,
+          });
+        }
         player = this.nativePlayer;
         this.nativePlaying = true;
         this.activeSource = 'native-audio';
@@ -386,6 +520,7 @@ export class ListenEngine {
           }
           this.nativeSub = null;
         }
+        this.activateNativeLockScreen(player);
         player.replace({ uri: url });
       } catch {
         finish(false);
@@ -399,11 +534,17 @@ export class ListenEngine {
           return;
         }
         if (st.isLoaded && st.playing) {
+          started = true;
           if (loadTimer) {
             clearTimeout(loadTimer);
             loadTimer = null;
           }
           if (this.phase !== 'paused') this.setPhase('playing');
+          return;
+        }
+        // 锁屏 / 通知栏暂停或来电打断：同步为暂停态；恢复后系统会再次上报 playing
+        if (started && st.isLoaded && !st.playing && this.phase === 'playing') {
+          this.setPhase('paused');
         }
       });
       try {

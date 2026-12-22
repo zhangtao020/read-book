@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import type { Chapter } from '../types';
+import { LINE_SPACING_DEFAULT } from './prefs';
 
 /** 视觉行与原文段落的对应关系：p = 段落下标，s/e = 在归一化段落文本中的起止字符偏移 */
 export type LineMeta = { p: number; s: number; e: number };
@@ -32,10 +33,37 @@ export type PaginateOptions = {
   height: number;
   fontSize: number;
   fontFamily: string;
+  /** 行间距倍数（行高 = 字号 × lineSpacing），缺省 2.0 */
+  lineSpacing?: number;
+};
+
+/** 滚动模式：整章折行后的排版结果（不做按页切分） */
+export type ScrollChapterLayout = {
+  chapterIndex: number;
+  lines: string[];
+  metas: LineMeta[];
+};
+
+export type ScrollLayout = {
+  chapters: ScrollChapterLayout[];
+  lineHeight: number;
+};
+
+export type ScrollLayoutOptions = {
+  width: number;
+  fontSize: number;
+  fontFamily: string;
+  lineSpacing?: number;
 };
 
 const HEAD_HEIGHT = 84;
 const CJK_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+
+/** 行高：字号 × 行间距倍数（最小 20） */
+export function lineHeightFor(fontSize: number, lineSpacing?: number): number {
+  const ratio = lineSpacing && lineSpacing > 0 ? lineSpacing : LINE_SPACING_DEFAULT;
+  return Math.max(20, Math.round(fontSize * ratio));
+}
 
 function isWideChar(ch: string): boolean {
   return CJK_RE.test(ch);
@@ -80,56 +108,82 @@ function createMeasurer(fontSize: number, fontFamily: string): Measurer {
   };
 }
 
+/** 字符宽度查找表：按字符编码缓存（BMP 直接数组命中，长书折行提速明显） */
+type CharWidth = (ch: string, code: number) => number;
+
+function createCharWidth(fontSize: number, fontFamily: string): CharWidth {
+  const table = new Float32Array(65536);
+  const measure = createMeasurer(fontSize, fontFamily);
+  return (ch: string, code: number) => {
+    if (code >= 0xd800 && code <= 0xdfff) {
+      // 代理区（emoji 等非 BMP 字符）：按单字符现测，避免查到半个码元
+      return measure(ch) || fallbackCharWidth(ch, fontSize);
+    }
+    let w = table[code];
+    if (w === 0) {
+      w = measure(ch) || fallbackCharWidth(ch, fontSize);
+      if (w > 0) table[code] = w;
+    }
+    return w;
+  };
+}
+
+/** 段落空白归一化结果缓存：与字号 / 行间距无关，同一章节重排时直接复用（长书改字号不必反复正则处理整本正文） */
+const normCache = new WeakMap<Chapter, string[]>();
+function normalizedParas(chapter: Chapter): string[] {
+  const cached = normCache.get(chapter);
+  if (cached) return cached;
+  const raw = chapter.ps || [];
+  const out = raw.map((s) => String(s ?? '').replace(/\s+/g, ' ').trim());
+  normCache.set(chapter, out);
+  return out;
+}
+
 /** 按行宽把一段文字折成视觉行；首行加两格全角缩进，同时记录每行对应的字符区间 */
 function wrapParagraph(
   pIndex: number,
-  raw: string,
+  body: string,
   maxWidth: number,
-  measure: Measurer,
+  charWidth: CharWidth,
   fontSize: number,
   outLines: string[],
   outMetas: LineMeta[]
 ): void {
-  // 与 splitChunks 相同的空白归一化，保证行偏移与朗读句的 s/e 一致
-  const body = (raw ?? '').replace(/\s+/g, ' ').trim();
   if (!body) return;
 
   const INDENT = '　　';
   const source = INDENT + body;
-  const cache = new Map<string, number>();
-  const charW = (ch: string) => {
-    const hit = cache.get(ch);
-    if (hit !== undefined) return hit;
-    const w = measure(ch) || fallbackCharWidth(ch, fontSize);
-    cache.set(ch, w);
-    return w;
-  };
+  const srcLen = source.length;
 
-  const pushLine = (text: string, srcStart: number, srcEnd: number) => {
-    if (!text) return;
+  const pushLine = (srcStart: number, srcEnd: number) => {
+    if (srcEnd <= srcStart) return;
+    const text = source.slice(srcStart, srcEnd);
     const s = Math.max(0, Math.min(body.length, srcStart - INDENT.length));
     const e = Math.max(s, Math.min(body.length, srcEnd - INDENT.length));
     outLines.push(text);
     outMetas.push({ p: pIndex, s, e });
   };
 
-  let line = '';
-  let lineW = 0;
   let lineStart = 0;
-  for (let i = 0; i < source.length; i++) {
-    const ch = source[i];
-    const w = charW(ch);
-    if (line && lineW + w > maxWidth) {
-      pushLine(line, lineStart, i);
-      line = ch === ' ' ? '' : ch;
-      lineW = line ? charW(line) : 0;
-      lineStart = ch === ' ' ? i + 1 : i;
+  let lineW = 0;
+  for (let i = 0; i < srcLen; i++) {
+    const code = source.charCodeAt(i);
+    const w = charWidth(source[i], code);
+    if (i > lineStart && lineW + w > maxWidth) {
+      pushLine(lineStart, i);
+      if (code === 32) {
+        // 行尾空格直接丢弃，不在下一行开头保留
+        lineStart = i + 1;
+        lineW = 0;
+      } else {
+        lineStart = i;
+        lineW = w;
+      }
     } else {
-      line += ch;
       lineW += w;
     }
   }
-  if (line) pushLine(line, lineStart, source.length);
+  pushLine(lineStart, srcLen);
 }
 
 /**
@@ -140,9 +194,9 @@ export function paginateBook(chapters: Chapter[], opts: PaginateOptions): PagedB
   const width = Math.max(120, opts.width);
   const height = Math.max(120, opts.height);
   const fontSize = opts.fontSize;
-  const lineHeight = Math.max(20, Math.round(fontSize * 1.95));
+  const lineHeight = lineHeightFor(fontSize, opts.lineSpacing);
   const safeWidth = Math.max(80, width - 4);
-  const measure = createMeasurer(fontSize, opts.fontFamily);
+  const charWidth = createCharWidth(fontSize, opts.fontFamily);
 
   const firstCap = Math.max(1, Math.floor((height - HEAD_HEIGHT) / lineHeight));
   const normalCap = Math.max(1, Math.floor(height / lineHeight));
@@ -154,8 +208,9 @@ export function paginateBook(chapters: Chapter[], opts: PaginateOptions): PagedB
   chapters.forEach((chapter, chapterIndex) => {
     const lines: string[] = [];
     const metas: LineMeta[] = [];
-    (chapter.ps || []).forEach((para, pIdx) => {
-      wrapParagraph(pIdx, para, safeWidth, measure, fontSize, lines, metas);
+    const paras = normalizedParas(chapter);
+    paras.forEach((para, pIdx) => {
+      wrapParagraph(pIdx, para, safeWidth, charWidth, fontSize, lines, metas);
     });
     if (!lines.length) {
       lines.push('');
@@ -260,4 +315,69 @@ export function pageProgress(page: ReaderPage, totalChapters: number): number {
     inner = page.pageIndex / (page.pageCount - 1);
   }
   return Math.max(0, Math.min(100, Math.round(((page.chapterIndex + inner) / total) * 100)));
+}
+
+/**
+ * 从已算好的分页结果还原滚动模式排版：章节折行与 metas 与分页完全一致，
+ * 只是把每章被切开的行重新拼回整章，避免切换滚动模式时对整本书重复折行。
+ */
+export function scrollLayoutFromPaged(paged: PagedBook, chapterCount: number): ScrollLayout {
+  const list: ScrollChapterLayout[] = [];
+  for (let i = 0; i < chapterCount; i++) {
+    list.push({ chapterIndex: i, lines: [], metas: [] });
+  }
+  for (const page of paged.pages) {
+    const ch = list[page.chapterIndex];
+    if (!ch) continue;
+    for (let i = 0; i < page.lines.length; i++) {
+      ch.lines.push(page.lines[i]);
+      ch.metas.push(page.metas[i] ?? { p: 0, s: 0, e: 0 });
+    }
+  }
+  for (const ch of list) {
+    if (!ch.lines.length) {
+      ch.lines.push('');
+      ch.metas.push({ p: 0, s: 0, e: 0 });
+    }
+  }
+  return { chapters: list, lineHeight: paged.lineHeight };
+}
+
+/**
+ * 上下滚动模式排版（独立入口，按给定章列表整本折行，不按屏幕高度切页）。
+ * 阅读器内切换滚动模式优先使用 scrollLayoutFromPaged 复用已有分页结果。
+ */
+export function layoutScrollBook(chapters: Chapter[], opts: ScrollLayoutOptions): ScrollLayout {
+  const width = Math.max(120, opts.width);
+  const fontSize = opts.fontSize;
+  const lineHeight = lineHeightFor(fontSize, opts.lineSpacing);
+  const safeWidth = Math.max(80, width - 4);
+  const charWidth = createCharWidth(fontSize, opts.fontFamily);
+  const list: ScrollChapterLayout[] = chapters.map((chapter, chapterIndex) => {
+    const lines: string[] = [];
+    const metas: LineMeta[] = [];
+    normalizedParas(chapter).forEach((para, pIdx) => {
+      wrapParagraph(pIdx, para, safeWidth, charWidth, fontSize, lines, metas);
+    });
+    if (!lines.length) {
+      lines.push('');
+      metas.push({ p: 0, s: 0, e: 0 });
+    }
+    return { chapterIndex, lines, metas };
+  });
+  return { chapters: list, lineHeight };
+}
+
+/** 找到滚动布局中某章某段某字符偏移所在的行号（用于听书高亮定位与自动滚动） */
+export function findScrollLine(layout: ScrollLayout, chapterIndex: number, p: number, offset: number): number {
+  const ch = layout.chapters[chapterIndex];
+  if (!ch) return -1;
+  let fallback = -1;
+  for (let i = 0; i < ch.metas.length; i++) {
+    const meta = ch.metas[i];
+    if (meta.p !== p) continue;
+    if (fallback < 0) fallback = i;
+    if (offset >= meta.s && offset < meta.e) return i;
+  }
+  return fallback >= 0 ? fallback : 0;
 }

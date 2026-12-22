@@ -1,7 +1,7 @@
 /* 藏卷 Web 离线壳：缓存页面与静态资源；书籍正文由 IndexedDB 保存。
  * 部署更新后如需强制清旧壳缓存，把 CACHE_NAME 版本号 +1 即可。 */
 const CACHE_PREFIX = 'cangjuan-shell-';
-const CACHE_NAME = CACHE_PREFIX + 'v1';
+const CACHE_NAME = CACHE_PREFIX + 'v2';
 const CORE_ASSETS = [
   '/',
   '/index.html',
@@ -105,6 +105,8 @@ self.addEventListener('fetch', (event) => {
   }
   if (url.origin !== self.location.origin) return;
   if (!isCacheablePath(url.pathname)) return;
+  // 下拉刷新 / 强制更新请求带时间戳，绕过 SW 直达网络，避免拿到旧壳缓存
+  if (url.searchParams.has('_r') || url.searchParams.has('_refresh')) return;
   if (req.mode === 'navigate') {
     event.respondWith(handleNavigate(req));
     return;
@@ -116,6 +118,17 @@ self.addEventListener('fetch', (event) => {
 // 这样即使第一次访问后立刻断网，重新打开也能正常启动。
 self.addEventListener('message', (event) => {
   const data = event.data || {};
+  if (data.type === 'CLEAR_SHELL') {
+    event.waitUntil(
+      (async () => {
+        const keys = await caches.keys();
+        await Promise.all(
+          keys.filter((k) => k.startsWith(CACHE_PREFIX)).map((k) => caches.delete(k))
+        );
+      })()
+    );
+    return;
+  }
   if (data.type !== 'PRECACHE' || !Array.isArray(data.urls)) return;
   event.waitUntil(
     (async () => {

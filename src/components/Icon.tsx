@@ -26,12 +26,14 @@ export type IconName =
   | 'play'
   | 'pause'
   | 'folder'
+  | 'lock'
   | 'fullscreen'
   | 'exitFullscreen'
   | 'trash'
   | 'more'
   | 'sync'
-  | 'edit';
+  | 'edit'
+  | 'turn';
 
 type Props = { name: IconName; size?: number; color?: string; strokeWidth?: number };
 
@@ -149,6 +151,12 @@ export function Icon({ name, size = 18, color = '#6E6E73', strokeWidth = 1.5 }: 
       {name === 'play' && <Path d="M8 5.2v13.6L19 12 8 5.2z" fill={color} strokeWidth={1.2} />}
       {name === 'pause' && <Path d="M9 6v12M15 6v12" strokeWidth={2.6} />}
       {name === 'folder' && <Path d="M3 7a2 2 0 0 1 2-2h4l2 2.5h8a2 2 0 0 1 2 2V18a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />}
+      {name === 'lock' && (
+        <>
+          <Path d="M6 11h12a1 1 0 0 1 1 1v7a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-7a1 1 0 0 1 1-1z" />
+          <Path d="M8 11V8a4 4 0 0 1 8 0v3" />
+        </>
+      )}
       {name === 'fullscreen' && (
         <>
           <Path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M8 21H5a2 2 0 0 1-2-2v-3M16 21h3a2 2 0 0 0 2-2v-3" />
@@ -182,6 +190,13 @@ export function Icon({ name, size = 18, color = '#6E6E73', strokeWidth = 1.5 }: 
         <>
           <Path d="M12 20h9" />
           <Path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+        </>
+      )}
+      {name === 'turn' && (
+        <>
+          <Path d="M5 4h9a2 2 0 0 1 2 2v14H6a1 1 0 0 1-1-1V4z" />
+          <Path d="M16 9h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2" />
+          <Path d="M8 9h5M8 13h4" />
         </>
       )}
     </Svg>

@@ -1,3 +1,4 @@
+import { LinearGradient } from 'expo-linear-gradient';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Animated,
@@ -13,6 +14,10 @@ import { EASE_OUT, NATIVE } from '../motion';
 import type { ReaderTheme } from '../theme';
 import type { Chapter, TurnMode } from '../types';
 import type { ReaderPage } from '../reader/paginate';
+import { splitLineHighlight, withAlpha, type PageHighlight } from '../reader/highlight';
+import { getSelectionTextWithin, selectableTextStyle } from '../reader/selection';
+
+export type { PageHighlight };
 
 type Props = {
   pages: ReaderPage[];
@@ -34,40 +39,10 @@ type Props = {
 
 type Pending = { index: number; dir: 1 | -1 } | null;
 
-export type PageHighlight = { chapterIndex: number; p: number; s: number; e: number };
-
-/** 把 hex 颜色转成带透明度的 rgba，用作朗读高亮底色（兼容各阅读主题） */
-function withAlpha(hex: string, alpha: number): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(hex);
-  if (!m) return hex;
-  const n = parseInt(m[1], 16);
-  const r = (n >> 16) & 255;
-  const g = (n >> 8) & 255;
-  const b = n & 255;
-  return `rgba(${r},${g},${b},${alpha})`;
-}
-
-/** 计算某一行里被朗读高亮覆盖的片段（可能横跨多行） */
-function splitLineHighlight(
-  line: string,
-  meta: { p: number; s: number; e: number } | undefined,
-  hl: PageHighlight | null | undefined
-): { pre: string; mid: string; post: string } | null {
-  if (!hl || !meta || meta.p !== hl.p || meta.e <= meta.s) return null;
-  const from = Math.max(hl.s, meta.s);
-  const to = Math.min(hl.e, meta.e);
-  if (to <= from) return null;
-  const prefix = line.startsWith('　　') ? 2 : 0;
-  const a = Math.max(0, Math.min(line.length, from - meta.s + prefix));
-  const b = Math.max(a, Math.min(line.length, to - meta.s + prefix));
-  if (b <= a) return null;
-  return { pre: line.slice(0, a), mid: line.slice(a, b), post: line.slice(b) };
-}
-
 /**
  * Kindle 式横向分页阅读器：
  * - 一屏一页，不滚动；左右滑动跟手翻页，也可点屏幕左右两侧翻页、点中间显隐工具栏
- * - 支持 slide（跟手平移）/ cover（新页覆盖）/ fade（淡入）/ none（无动画）
+ * - 支持 slide（跟手平移）/ curl（仿真纸页翻卷）/ cover（新页覆盖）/ fade（淡入）/ none（无动画）
  * - 桌面端支持 ← → / PageUp / PageDown 翻页
  */
 export function ReaderPager({
@@ -127,7 +102,7 @@ export function ReaderPager({
       toValue: 0,
       duration: 180,
       easing: EASE_OUT,
-      useNativeDriver: NATIVE,
+      useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
     }).start(() => {
       dragX.setValue(0);
       turning.current = false;
@@ -149,9 +124,9 @@ export function ReaderPager({
       dragX.setValue(0);
       Animated.timing(dragX, {
         toValue: dir === 1 ? -W : W,
-        duration: 280,
+        duration: 340,
         easing: EASE_OUT,
-        useNativeDriver: NATIVE,
+        useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
       }).start(({ finished }) => {
         if (!finished) {
           turning.current = false;
@@ -229,9 +204,9 @@ export function ReaderPager({
             turning.current = true;
             Animated.timing(dragX, {
               toValue: dir === 1 ? -W : W,
-              duration: 220,
+              duration: turnModeRef.current === 'curl' ? 280 : 220,
               easing: EASE_OUT,
-              useNativeDriver: NATIVE,
+              useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
             }).start(({ finished }) => {
               if (!finished) {
                 turning.current = false;
@@ -274,6 +249,8 @@ export function ReaderPager({
 
   const rootRef = useRef<any>(null);
   const handleTap = (e: GestureResponderEvent) => {
+    // 正在长按 / 拖选正文：不翻页，也不切换工具栏（把操作留给选区和「写笔记」）
+    if (getSelectionTextWithin(rootRef.current as unknown as Element | null)) return;
     const ne = e.nativeEvent as { locationX?: number; clientX?: number; pageX?: number };
     let x = Number(ne.locationX ?? 0);
     if (Platform.OS === 'web') {
@@ -295,7 +272,11 @@ export function ReaderPager({
 
   if (!current) return null;
 
-  const renderPage = (page: ReaderPage, onPress?: (e: GestureResponderEvent) => void) => (
+  const renderPage = (
+    page: ReaderPage,
+    onPress?: (e: GestureResponderEvent) => void,
+    decorative?: boolean
+  ) => (
     <PageContent
       page={page}
       chapter={chapters[page.chapterIndex]}
@@ -305,6 +286,7 @@ export function ReaderPager({
       bodyFont={bodyFont}
       desktop={desktop}
       onPress={onPress}
+      decorative={decorative}
       highlight={highlight && highlight.chapterIndex === page.chapterIndex ? highlight : null}
     />
   );
@@ -321,7 +303,133 @@ export function ReaderPager({
   } else {
     const dir = pending.dir;
     const mode = turnMode;
-    if (mode === 'fade') {
+    if (mode === 'curl') {
+      // 仿真翻页：像翻开纸书一样，书页从一侧卷起、折出一条有明暗的弧面，露出下一张纸。
+      // dir=1 向后翻：下一页铺在底下，当前页从右往左被卷走；dir=-1 向前翻：上一页从左往右展开。
+      const baseIsTarget = dir === 1;
+      const basePage = baseIsTarget ? target : current;
+      const flatPage = baseIsTarget ? current : target;
+      const at = (p: number) => (dir === 1 ? -p * W : p * W);
+      const interp = (ps: number[], vs: number[]) => {
+        const pairs = ps.map((p, i) => ({ x: at(p), v: vs[i] })).sort((a, b) => a.x - b.x);
+        return dragX.interpolate({
+          inputRange: pairs.map((p) => p.x),
+          outputRange: pairs.map((p) => p.v),
+          extrapolate: 'clamp',
+        });
+      };
+      const fold = (p: number) => (dir === 1 ? W * (1 - p) : W * p);
+      const bm = Math.min(68, Math.max(28, W * 0.26));
+      const ps = [0, 0.04, 0.16, 0.5, 0.78, 0.94, 1];
+      const bwVals = [0, bm * 0.25, bm * 0.82, bm, bm * 0.86, bm * 0.44, 0];
+      const blVals = ps.map((p, i) => Math.max(0, fold(p) - bwVals[i]));
+      const foldX = interp([0, 1], [fold(0), fold(1)]);
+      const bandW = interp(ps, bwVals);
+      const bandLeft = interp(ps, blVals);
+      const bandCastLeft = interp(ps, blVals.map((v) => Math.max(0, v - 30)));
+      // 纸背透出的反向字影：以折线为轴镜像当前页，裁剪在卷起弧面内
+      const mirrorLeft = Animated.subtract(Animated.subtract(Animated.multiply(foldX, 2), W), bandLeft);
+      const flatShadow = interp([0, 0.06, 0.35, 0.8, 1], [0, 0.55, 0.95, 0.85, 0]);
+      const revealShadow = interp([0, 0.06, 0.35, 0.8, 1], [0, 0.55, 0.78, 0.55, 0]);
+      const castShadow = interp(ps, [0, 0.25, 0.72, 0.95, 0.85, 0.4, 0]);
+      content = (
+        <>
+          <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>
+            {renderPage(basePage, baseIsTarget ? undefined : handleTap)}
+          </Animated.View>
+
+          {/* 折页投影：落在刚露出的下一页上，贴着折线向另一侧迅速淡出 */}
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.curlRevealShadow, { left: foldX, height: pageHeight, opacity: revealShadow }]}
+          >
+            <LinearGradient
+              colors={['rgba(0,0,0,0.30)', 'rgba(0,0,0,0)']}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
+
+          {/* 未翻走的那半页：按折线裁切，右侧边缘压一道暗影 */}
+          <Animated.View
+            pointerEvents="box-none"
+            style={[
+              styles.curlFlat,
+              { width: foldX, height: pageHeight, backgroundColor: theme.bg, zIndex: 3 },
+            ]}
+          >
+            <View pointerEvents="box-none" style={{ width: W, height: pageHeight }}>
+              {renderPage(flatPage, baseIsTarget ? handleTap : undefined)}
+            </View>
+            <Animated.View pointerEvents="none" style={[styles.curlFlatEdge, { opacity: flatShadow }]}>
+              <LinearGradient
+                colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.24)']}
+                start={{ x: 0, y: 0 }}
+                end={{ x: 1, y: 0 }}
+                style={StyleSheet.absoluteFill}
+              />
+            </Animated.View>
+          </Animated.View>
+
+          {/* 卷起纸页投在平摊页上的软影：紧贴弧面外沿，让纸页看起来真的离开纸面 */}
+          <Animated.View
+            pointerEvents="none"
+            style={[styles.curlCastShadow, { left: bandCastLeft, height: pageHeight, opacity: castShadow }]}
+          >
+            <LinearGradient
+              colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.16)', 'rgba(0,0,0,0.30)']}
+              locations={[0, 0.55, 1]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={StyleSheet.absoluteFill}
+            />
+          </Animated.View>
+
+          {/* 卷起来的纸背：横向圆柱高光，靠折线一侧压暗，随跟手距离由右向左扫过 */}
+          <Animated.View
+            pointerEvents="none"
+            testID="reader-curl-band"
+            style={[
+              styles.curlBand,
+              {
+                left: bandLeft,
+                width: bandW,
+                height: pageHeight,
+                backgroundColor: theme.bg,
+              },
+            ]}
+          >
+            <Animated.View
+              pointerEvents="none"
+              style={[
+                styles.curlMirror,
+                { left: mirrorLeft, width: W, height: pageHeight, opacity: 0.05 },
+              ]}
+            >
+              {renderPage(flatPage, undefined, true)}
+            </Animated.View>
+            <LinearGradient
+              pointerEvents="none"
+              colors={[
+                'rgba(0,0,0,0.20)',
+                'rgba(255,255,255,0.18)',
+                'rgba(0,0,0,0.03)',
+                'rgba(255,255,255,0.22)',
+                'rgba(0,0,0,0.06)',
+                'rgba(0,0,0,0.20)',
+                'rgba(0,0,0,0.32)',
+              ]}
+              locations={[0, 0.08, 0.24, 0.5, 0.74, 0.92, 1]}
+              start={{ x: 0, y: 0 }}
+              end={{ x: 1, y: 0 }}
+              style={StyleSheet.absoluteFill}
+            />
+            <View pointerEvents="none" style={styles.curlBandEdge} />
+          </Animated.View>
+        </>
+      );
+    } else if (mode === 'fade') {
       const targetOpacity = dragX.interpolate({
         inputRange: [-W, 0, W],
         outputRange: [1, 0, 1],
@@ -435,6 +543,7 @@ const PageContent = React.memo(function PageContent({
   bodyFont,
   desktop,
   onPress,
+  decorative,
   highlight,
 }: {
   page: ReaderPage;
@@ -445,6 +554,7 @@ const PageContent = React.memo(function PageContent({
   bodyFont: string;
   desktop: boolean;
   onPress?: (e: GestureResponderEvent) => void;
+  decorative?: boolean;
   highlight?: PageHighlight | null;
 }) {
   const bodyStyle = {
@@ -454,6 +564,7 @@ const PageContent = React.memo(function PageContent({
     color: theme.ink,
     overflow: 'hidden' as const,
     ...(Platform.OS === 'web' ? ({ whiteSpace: 'pre', wordBreak: 'keep-all' } as object) : null),
+    ...(selectableTextStyle || {}),
   };
   const hlBg = withAlpha(theme.tint, 0.26);
   const hlStyle = {
@@ -463,17 +574,17 @@ const PageContent = React.memo(function PageContent({
   };
   return (
     <Pressable
-      testID={`reader-page-${page.flatIndex}`}
+      testID={decorative ? undefined : `reader-page-${page.flatIndex}`}
       style={styles.pagePress}
-      onPress={onPress}
-      accessibilityRole="button"
-      accessibilityLabel="阅读正文"
+      onPress={decorative ? undefined : onPress}
+      accessibilityRole={decorative ? undefined : 'button'}
+      accessibilityLabel={decorative ? undefined : '阅读正文'}
     >
       <View style={[styles.pageInner, desktop && styles.pageInnerDesk]}>
         {page.showChapterHead && chapter ? (
           <View>
             <Text
-              testID="reader-chapter-title"
+              testID={decorative ? undefined : 'reader-chapter-title'}
               style={[styles.chTitle, { color: theme.ink, fontFamily: bodyFont }]}
               numberOfLines={1}
             >
@@ -487,7 +598,11 @@ const PageContent = React.memo(function PageContent({
             </Text>
           </View>
         ) : null}
-        <Text testID={`reader-page-lines-${page.flatIndex}`} style={bodyStyle}>
+        <Text
+          testID={decorative ? undefined : `reader-page-lines-${page.flatIndex}`}
+          style={bodyStyle}
+          selectable={!decorative}
+        >
           {page.lines.map((line, i) => {
             const seg = splitLineHighlight(line, page.metas?.[i], highlight);
             return (
@@ -522,6 +637,53 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     width: '100%',
+  },
+  curlRevealShadow: {
+    position: 'absolute',
+    top: 0,
+    width: 46,
+  },
+  curlFlat: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    overflow: 'hidden',
+  },
+  curlFlatEdge: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    right: 0,
+    width: 46,
+  },
+  curlCastShadow: {
+    position: 'absolute',
+    top: 0,
+    width: 30,
+    zIndex: 4,
+  },
+  curlBand: {
+    position: 'absolute',
+    top: 0,
+    zIndex: 5,
+    overflow: 'hidden',
+    borderLeftWidth: 1,
+    borderLeftColor: 'rgba(255,255,255,0.34)',
+    borderRightWidth: 1,
+    borderRightColor: 'rgba(0,0,0,0.08)',
+  },
+  curlMirror: {
+    position: 'absolute',
+    top: 0,
+    transform: [{ scaleX: -1 }],
+  },
+  curlBandEdge: {
+    position: 'absolute',
+    top: 0,
+    bottom: 0,
+    left: 2,
+    width: 1,
+    backgroundColor: 'rgba(255,255,255,0.14)',
   },
   pagePress: {
     flex: 1,

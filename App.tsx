@@ -1,10 +1,14 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useSyncExternalStore } from 'react';
 import { BackHandler, Platform, StyleSheet, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StoreProvider, useStore } from './src/store';
+import { listenSession } from './src/audio/listenSession';
+import { ListenMiniBar } from './src/components/ListenMiniBar';
 import { BootSplash } from './src/components/BootSplash';
 import { TabBar } from './src/components/TabBar';
+import { PullToRefresh } from './src/components/PullToRefresh';
+import { refreshWebApp } from './src/webRefresh';
 import { DesktopSidebar } from './src/components/DesktopSidebar';
 import { useIsDesktop } from './src/layout';
 import { ToastHost } from './src/components/ToastHost';
@@ -34,11 +38,25 @@ function skipBoot(): boolean {
 }
 
 function Shell() {
-  const { tab, setTab, readerId, getBook, closeReader, prefs, authReady, authUser } = useStore();
+  const { tab, setTab, readerId, getBook, openReader, closeReader, prefs, authReady, authUser } = useStore();
   const book = readerId ? getBook(readerId) : null;
   const [booting, setBooting] = useState(() => !skipBoot());
   const desktop = useIsDesktop();
+  const insets = useSafeAreaInsets();
   const inkMode = !!prefs.inkMode || prefs.theme === 'ink';
+  const sessionSnap = useSyncExternalStore(listenSession.subscribe, listenSession.getSnapshot, listenSession.getSnapshot);
+  const showListenBar =
+    Platform.OS !== 'web' &&
+    !!authUser &&
+    !readerId &&
+    !!sessionSnap &&
+    (sessionSnap.phase === 'loading' || sessionSnap.phase === 'playing' || sessionSnap.phase === 'paused');
+  const listenBarBottom = desktop ? 20 : Math.max(insets.bottom, 8) + 12 + 62 + 8;
+
+  /* 退出登录时停掉后台听书，避免记到上一个账号头上 */
+  useEffect(() => {
+    if (authReady && !authUser) listenSession.stop();
+  }, [authReady, authUser]);
 
   /* 全局墨水屏模式：Web 端给根节点加灰阶滤镜；所有端再由 InkGrain 覆盖一层纸张颗粒 */
   useEffect(() => {
@@ -100,12 +118,30 @@ function Shell() {
         ) : (
           <>
             <View style={styles.screen}>
-              {tab === 'shelf' ? <ShelfScreen /> : tab === 'search' ? <SearchScreen /> : <MeScreen />}
+              {Platform.OS === 'web' ? (
+                <PullToRefresh onRefresh={refreshWebApp}>
+                  {tab === 'shelf' ? <ShelfScreen /> : tab === 'search' ? <SearchScreen /> : <MeScreen />}
+                </PullToRefresh>
+              ) : tab === 'shelf' ? (
+                <ShelfScreen />
+              ) : tab === 'search' ? (
+                <SearchScreen />
+              ) : (
+                <MeScreen />
+              )}
             </View>
             <TabBar />
             <ToastHost />
           </>
         )}
+        {showListenBar && sessionSnap ? (
+          <ListenMiniBar
+            snap={sessionSnap}
+            bottom={listenBarBottom}
+            desktop={desktop}
+            onOpen={() => openReader(sessionSnap.bookId)}
+          />
+        ) : null}
         {authUser && book ? <ReaderScreen key={book.id} book={book} onClose={closeReader} /> : null}
         {booting ? (
           <BootSplash

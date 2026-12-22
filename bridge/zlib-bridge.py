@@ -926,12 +926,96 @@ def api_download(binary: str, library_dir: Path, book_id: str) -> dict:
         candidate = (lib / name).resolve()
     if candidate is not None and candidate.parent == lib and candidate.is_file():
         result["file"] = "/api/library/" + quote(candidate.name)
-    elif name:
-        # 有些版本的 zlib 会给 name 带扩展名、落盘路径却由内部决定，退回到目录里按文件名找
-        fallback = (lib / name).resolve()
-        if fallback.parent == lib and fallback.is_file():
-            result["file"] = "/api/library/" + quote(fallback.name)
+        result["name"] = candidate.name
+    elif name or raw_path:
+        # 有些版本的 zlib 返回的 name 不带扩展名（落盘文件却带 .epub/.txt），
+        # 按精确文件名 / 去扩展名后的文件名在书库目录里匹配最新文件
+        wanted_names = {Path(name).name, Path(raw_path).name if raw_path else ""} - {""}
+        wanted_stems = {Path(n).stem.lower() for n in wanted_names}
+        matches = []
+        try:
+            for f in lib.iterdir():
+                if not f.is_file():
+                    continue
+                if f.suffix.lower() not in (".epub", ".txt"):
+                    continue
+                if f.name in wanted_names or f.stem.lower() in wanted_stems:
+                    matches.append(f)
+        except OSError:
+            matches = []
+        if matches:
+            matches.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+            picked = matches[0].resolve()
+            if picked.parent == lib:
+                result["file"] = "/api/library/" + quote(picked.name)
+                result["name"] = picked.name
     return result
+
+
+def api_convert_djvu(payload: dict) -> dict:
+    """把 DJVU 文字层提取成按页的段落（供 Web / Windows / Android / iOS 共用）。"""
+    fmt = str(payload.get("format") or "").strip().lower()
+    if fmt != "djvu":
+        return {"ok": False, "error": "暂只支持 DJVU 转换"}
+    raw_b64 = str(payload.get("data") or "")
+    if not raw_b64:
+        return {"ok": False, "error": "缺少文件数据"}
+    try:
+        data = base64.b64decode(raw_b64, validate=False)
+    except Exception:
+        return {"ok": False, "error": "文件数据不是合法的 Base64"}
+    if not data:
+        return {"ok": False, "error": "文件是空的"}
+    if not data.startswith(b"AT&TFORM"):
+        return {"ok": False, "error": "不是有效的 DJVU 文件"}
+    try:
+        import djvu_rs  # type: ignore
+    except Exception:
+        return {"ok": False, "error": "服务端缺少 DJVU 解析组件（djvu-rs），请刷新后重试"}
+    try:
+        doc = djvu_rs.Document.from_bytes(data)
+    except Exception as e:  # noqa: BLE001
+        msg = str(e) or ""
+        if "ocr" in msg.lower():
+            return {"ok": False, "error": "DJVU 没有可提取的文字层（可能是纯扫描版，需要 OCR）"}
+        return {"ok": False, "error": f"无法读取这个 DJVU 文件（{msg or '文件损坏或格式不受支持'}）"}
+    try:
+        meta = doc.metadata() or {}
+    except Exception:  # noqa: BLE001
+        meta = {}
+    chapters = []
+    total_pages = 0
+    try:
+        total_pages = int(doc.page_count())
+    except Exception:  # noqa: BLE001
+        total_pages = 0
+    for idx in range(total_pages):
+        try:
+            page = doc.page(idx)
+            text = page.text() or ""
+        except Exception:  # noqa: BLE001
+            text = ""
+        lines = [ln.strip() for ln in str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n") if ln.strip()]
+        if lines:
+            title = f"第 {idx + 1} 页" if total_pages > 1 else "正文"
+            chapters.append({"t": title, "ps": lines})
+    if not chapters:
+        return {"ok": False, "error": "DJVU 没有可提取的文字层（可能是纯扫描版，需要 OCR）"}
+    name = str(payload.get("name") or "")
+    base = re.sub(r"\.[^.]+$", "", name).strip()
+    title = str(meta.get("title") or "").strip() or base or "未命名"
+    author = str(meta.get("author") or "").strip()
+    return {
+        "ok": True,
+        "title": title,
+        "author": author,
+        "year": str(meta.get("year") or "").strip(),
+        "pub": str(meta.get("publisher") or "").strip(),
+        "blurb": str(meta.get("subject") or "").strip(),
+        "lang": "中文",
+        "pages": total_pages,
+        "chapters": chapters,
+    }
 
 
 class BridgeHandler(SimpleHTTPRequestHandler):
@@ -1085,6 +1169,7 @@ class BridgeHandler(SimpleHTTPRequestHandler):
             "/api/auth/logout",
             "/api/sync",
             "/api/sync/books",
+            "/api/convert",
         ):
             return self._json({"ok": False, "error": "未知接口"}, 404)
         try:
@@ -1099,6 +1184,8 @@ class BridgeHandler(SimpleHTTPRequestHandler):
             if route == "/api/download":
                 book_id = str(payload.get("id") or "").strip()
                 result = api_download(srv.zlib_bin, srv.library_dir, book_id)  # type: ignore[attr-defined]
+            elif route == "/api/convert":
+                result = api_convert_djvu(payload)
             elif route == "/api/auth/register":
                 result = api_auth_register(srv, payload)
             elif route == "/api/auth/login":

@@ -52,7 +52,9 @@ function createDesktopServer({ distDir, bridgeBase, zlibBin, libraryDir, onApiLo
     if (
       url.pathname === '/api/sync' ||
       url.pathname === '/api/sync/books' ||
-      url.pathname.startsWith('/api/auth/')
+      url.pathname.startsWith('/api/auth/') ||
+      // 内置 zlib 模式没有 Python 桥接，DJVU 转换转发到云端同源接口
+      (url.pathname === '/api/convert' && handleZlibApi)
     ) {
       proxySync(req, res, url);
       return;

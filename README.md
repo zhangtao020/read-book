@@ -1,13 +1,13 @@
 # 藏卷读书
 
-个人书架、EPUB / TXT 本地导入与阅读、听书与多端同步的跨端读书应用。同一套 React Native + Expo 代码可输出 **iOS / Android 原生包** 与 **Web / Windows 桌面版**。
+个人书架、多格式电子书阅读、听书与多端同步的跨端读书应用。同一套 React Native + Expo 代码可输出 **iOS / Android 原生包** 与 **Web / Windows 桌面版**。
 
 ## 功能
 
-- **书架**：网格书格、文件夹、阅读进度、封面自动配色，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式。未下载的书籍会标出「未下载」，点开后可直接下载到本机并进入阅读；下载后的正文先保存在本机立即阅读，并在后台上传云端同步（上传队列可断点续传）。
-- **找书**：接入 zlib 书源检索与下载（由本机桥接服务或桌面版内置引擎提供）。
-- **阅读器**：分页排版、字号 / 行距 / 页边距调节、多主题、目录跳转、笔记与进度同步；本地导入 `.epub`（OPF 元数据、spine 章节、ruby 注音清理）与 `.txt`（UTF-8 / GBK 自动识别、章节自动切分）。
-- **听书**：原生端 `expo-audio` 流式播放 + `expo-speech` 系统朗读回退；支持后台播放与离线语音包。
+- **书架**：网格书格、文件夹（支持密码加锁）、阅读进度、自动配色的几何纹样书封，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式；未下载的书籍标出「未下载」，点开后可直接下载到本机并进入阅读，下载后的正文先落地本机立即阅读，并在后台可靠同步到云端（上传队列可断点续传）。
+- **找书**：接入 zlib 书源检索与下载（由本机桥接服务或桌面版内置引擎提供），支持格式/语言筛选与中文推荐词。
+- **阅读器**：分页 / 滚动排版、字号 / 行距 / 页边距调节、多主题、目录跳转、划线笔记与进度同步；本地导入 `.epub`（OPF 元数据、spine 章节、ruby 注音清理）、`.txt`（UTF-8 / GBK 自动识别、章节自动切分）、`.fb2`、`.mobi`、`.azw3`、`.rtf`、`.pdf`、`.djvu` 等格式。
+- **听书**：原生端 `expo-audio` 流式播放 + `expo-speech` 系统朗读回退；支持后台播放、迷你播放条、定时关闭与离线语音包。
 - **账号与同步**：书架状态、书籍正文与进度跨端同步，服务地址可在应用内配置。
 
 ## 技术栈
@@ -19,11 +19,13 @@ Expo SDK 58 · React Native 0.88 · React 19 · TypeScript · expo-audio / expo-
 ```
 ├─ App.tsx / index.ts        入口
 ├─ app.config.ts             Expo 应用配置（名称、包名、插件、热更新）
+├─ metro.config.js           Metro 解析配置（mobi-parser 浏览器入口）
 ├─ src/                      业务代码
 │  ├─ api/                   桥接、账号、同步、热更新接口
-│  ├─ audio/                 听书播放与语音缓存
-│  ├─ books/                 EPUB / TXT 解析、本地存储与下载
+│  ├─ audio/                 听书播放、会话与语音缓存
+│  ├─ books/                 EPUB / TXT / MOBI / PDF 等解析、本地存储与下载
 │  ├─ components/            通用组件
+│  ├─ reader/                分页、选区、高亮与笔记
 │  ├─ screens/               书架 / 找书 / 阅读器 / 我的
 │  └─ theme.ts / store.tsx   主题与全局状态
 ├─ plugins/                  Expo config plugin（Android 明文桥接放行）
@@ -61,7 +63,7 @@ npm run typecheck      # TypeScript 检查
 触发方式：
 
 - 在 GitHub 仓库 **Actions → iOS IPA (unsigned) → Run workflow**；或
-- 推送 `v*` 标签（如 `git tag v0.8.7 && git push origin v0.8.7`），产物同时挂到 GitHub Release。
+- 推送 `v*` 标签（如 `git tag v0.9.12 && git push origin v0.9.12`），产物同时挂到 GitHub Release。
 
 > 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。
 

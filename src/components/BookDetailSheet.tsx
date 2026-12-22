@@ -3,6 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Cover } from './Cover';
 import { PrimaryButton, SecondaryButton } from './Glass';
 import { Sheet } from './Sheet';
+import { DownloadDoneSheet, type DownloadDoneInfo } from './DownloadDoneSheet';
+import { downloadPercent, downloadStageText } from '../books/downloadStatus';
 import { colors, fonts, tabular } from '../theme';
 import { useStore } from '../store';
 import type { Book } from '../types';
@@ -11,13 +13,15 @@ type Props = { book: Book | null; onClose: () => void };
 
 /** 书籍详情弹层：封面 + 标题 + 四个事实字段 + 简介 + 次/主两个胶囊按钮 */
 export function BookDetailSheet({ book, onClose }: Props) {
-  const { addToShelf, downloadShelfBook, inShelf, showToast } = useStore();
+  const { addToShelf, downloadShelfBook, inShelf, showToast, downloadProgress } = useStore();
   const [downloading, setDownloading] = useState(false);
   const [saved, setSaved] = useState<{ path?: string; name?: string } | null>(null);
+  const [downloadDone, setDownloadDone] = useState<DownloadDoneInfo | null>(null);
 
   useEffect(() => {
     setDownloading(false);
     setSaved(null);
+    setDownloadDone(null);
   }, [book?.id]);
 
   if (!book) return <Sheet visible={false} onClose={onClose}>{null}</Sheet>;
@@ -51,18 +55,23 @@ export function BookDetailSheet({ book, onClose }: Props) {
     const name = res.name || book.title;
     if (res.readable === false) {
       setSaved({ path: `${name} · 已加入书架（该格式暂不能解析正文）`, name });
+      setDownloadDone({ name, bytes: res.bytes, readable: false, cloudPending: res.cloudPending });
       showToast('已下载并加入书架；该格式正文暂不支持解析');
       return;
     }
     setSaved({ path: `${name} · 已加入书架`, name });
+    setDownloadDone({ name, bytes: res.bytes, readable: true, cloudPending: res.cloudPending });
     showToast(res.cloudPending ? '已下载，正在后台同步到云端' : '已下载，加入书架并同步到云端');
   };
 
+  const progress = book ? downloadProgress[book.id] : undefined;
+
   return (
+    <>
     <Sheet visible={!!book} onClose={onClose}>
       <View style={styles.head}>
         <View style={{ width: 84 }}>
-          <Cover book={book} size="md" />
+          <Cover book={book} size="md" width={84} />
         </View>
         <View style={styles.headBody}>
           <Text style={styles.title}>{book.title}</Text>
@@ -85,13 +94,25 @@ export function BookDetailSheet({ book, onClose }: Props) {
       <View style={styles.actions}>
         <SecondaryButton label={onShelf ? '已在书架' : '加入书架'} onPress={onAdd} style={{ flex: 1 }} />
         <PrimaryButton
-          label={downloading ? '下载中…' : onShelf ? '下载到本机' : '下载'}
+          label={downloading ? downloadStageText(progress) : onShelf ? '下载到本机' : '下载'}
           icon="download"
           onPress={onDownload}
           busy={downloading}
           style={{ flex: 1 }}
         />
       </View>
+      {downloading ? (
+        <View style={styles.dlWrap}>
+          <View style={styles.dlTrack}>
+            <View style={[styles.dlFill, { width: `${downloadPercent(progress)}%` }]} />
+          </View>
+          <Text style={styles.dlHint}>
+            {progress?.stage === 'downloading' && progress.total && progress.loaded !== undefined
+              ? `${Math.round((progress.loaded / progress.total) * 100)}% · 保存完成后会提示原始文件位置`
+              : '保存完成后会提示原始文件位置'}
+          </Text>
+        </View>
+      ) : null}
       {saved ? (
         <View style={styles.saved}>
           <Text style={styles.savedK}>已保存</Text>
@@ -101,6 +122,8 @@ export function BookDetailSheet({ book, onClose }: Props) {
         </View>
       ) : null}
     </Sheet>
+    <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
+    </>
   );
 }
 
@@ -150,4 +173,8 @@ const styles = StyleSheet.create({
   saved: { paddingHorizontal: 20, marginTop: 16 },
   savedK: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.ink2 },
   savedPath: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, color: colors.ink, marginTop: 2 },
+  dlWrap: { paddingHorizontal: 20, marginTop: 12 },
+  dlTrack: { height: 4, borderRadius: 2, backgroundColor: colors.well, overflow: 'hidden' },
+  dlFill: { height: 4, borderRadius: 2, backgroundColor: colors.tint },
+  dlHint: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, color: colors.ink2, marginTop: 7, ...tabular },
 });

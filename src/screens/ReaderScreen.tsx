@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   Animated,
   Platform,
@@ -6,6 +6,7 @@ import {
   ScrollView,
   StyleSheet,
   Text,
+  TextInput,
   View,
   type LayoutChangeEvent,
 } from 'react-native';
@@ -13,14 +14,19 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useIsDesktop } from '../layout';
 import { Icon, type IconName } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
+import { DownloadDoneSheet, type DownloadDoneInfo } from '../components/DownloadDoneSheet';
+import { downloadPercent, downloadStageText } from '../books/downloadStatus';
 import { ThemePicker } from '../components/ThemePicker';
-import { ReaderPager, type PageHighlight } from '../components/ReaderPager';
+import { TurnPicker, turnLabel } from '../components/TurnPicker';
+import { ReaderPager } from '../components/ReaderPager';
+import { ReaderScroll } from '../components/ReaderScroll';
 import { PrimaryButton } from '../components/Glass';
 import { loadChapters } from '../books/importer';
+import { formatBytes } from '../api/bridge';
 import { colors, floatingShadow, fonts, radius, readerThemes, tabular, type ReaderTheme } from '../theme';
 import { DUR, EASE_OUT, NATIVE, Pulse, usePressScale } from '../motion';
 import { useOlaValue } from '../anim/useOlaValue';
-import { ListenEngine, type ListenPhase } from '../audio/listen';
+import { listenSession } from '../audio/listenSession';
 import { buildBookAudioPack, type PackProgress } from '../audio/offlinePack';
 import { getAudioPackMeta, type AudioPackMeta } from '../audio/audioCache';
 import { Slider } from '../components/Slider';
@@ -40,11 +46,16 @@ import {
   type TtsVoice,
 } from '../audio/voices';
 import { useStore } from '../store';
-import { findPageAt, findStartPage, pageProgress, paginateBook, type PagedBook } from '../reader/paginate';
+import { findPageAt, findStartPage, pageProgress, paginateBook, scrollLayoutFromPaged, type PagedBook } from '../reader/paginate';
+import { clampLineSpacing, LINE_SPACING_STEP } from '../reader/prefs';
+import { clearWebSelection, getSelectionTextWithin } from '../reader/selection';
+import { addReaderNote, deleteReaderNote, formatNoteTime, useAllReaderNotes, type ReaderNote } from '../reader/notes';
 import type { Book, Chapter, ReaderThemeKey } from '../types';
 
 const HAIR = StyleSheet.hairlineWidth;
 const TOP_RESERVE = 78;
+/** 手机端更矮的顶部标题栏留白：圆形按钮 38 + 上下间距 8 + 进度条 3 + 余量 */
+const TOP_RESERVE_MOBILE = 52;
 /** 听书音色卡片：三列网格的列间距与测宽 */
 const VOICE_GAP = 8;
 
@@ -60,7 +71,7 @@ function clampPct(n: number): number {
  * - 听书：底部「听书」打开朗读面板，本机桥接 Edge 神经语音逐句朗读当前章节
  */
 export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => void }) {
-  const { prefs, setPrefs, updateProgress, showToast, inShelf, bridge, authToken, downloadShelfBook } = useStore();
+  const { prefs, setPrefs, updateProgress, showToast, inShelf, bridge, authToken, downloadShelfBook, downloadProgress } = useStore();
   const insets = useSafeAreaInsets();
   const inkMode = !!prefs.inkMode || prefs.theme === 'ink';
   const baseThemeKey: Exclude<ReaderThemeKey, 'ink'> = prefs.theme === 'ink' ? 'paper' : prefs.theme;
@@ -75,6 +86,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   /** 正文加载状态：missing 时展示「下载到本机」入口，避免停在无内容占位页 */
   const [loadState, setLoadState] = useState<'loading' | 'ready' | 'missing'>('loading');
   const [bookDownloading, setBookDownloading] = useState(false);
+  const [downloadDone, setDownloadDone] = useState<DownloadDoneInfo | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const chaptersRef = useRef<Chapter[]>([]);
   const [pageIndex, setPageIndex] = useState(0);
@@ -83,15 +95,39 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   const [tocOpen, setTocOpen] = useState(false);
   const [fontOpen, setFontOpen] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  /** 翻页方式弹窗（手机端底部「翻页」入口 / 桌面端顶部「翻页」工具） */
+  const [turnOpen, setTurnOpen] = useState(false);
+  /** 上下滚动模式：当前章索引、目录跳章目标 */
+  const [scrollChapter, setScrollChapter] = useState(0);
+  const [scrollJump, setScrollJump] = useState<{ chapterIndex: number; nonce: number } | null>(null);
   /** 沉浸阅读：点正文收起顶部/底部工具，再点一次恢复 */
   const [chrome, setChrome] = useState(true);
+  /** 选区摘录文字（Web / H5 长按或拖选正文时出现「写笔记」悬浮按钮） */
+  const [selQuote, setSelQuote] = useState('');
+  const selQuoteRef = useRef('');
+  selQuoteRef.current = selQuote;
+  /** 笔记列表弹层 */
+  const [noteListOpen, setNoteListOpen] = useState(false);
+  /** 正在撰写笔记：摘录原文 + 归属章节 */
+  const [noteDraft, setNoteDraft] = useState<{ quote: string; chapterIndex: number; chapterTitle: string } | null>(null);
+  const [noteText, setNoteText] = useState('');
+  const allNotes = useAllReaderNotes();
+  const bookNotes = useMemo(() => allNotes.filter((n) => n.bookId === book.id), [allNotes, book.id]);
   const [layout, setLayout] = useState({ width: 0, height: 0 });
-  /** 听书（TTS）：面板开关、播放阶段、当前朗读段落、句进度、是否回退到系统朗读 */
-  const [listenOpen, setListenOpen] = useState(false);
-  const [listenPhase, setListenPhase] = useState<ListenPhase>('idle');
-  const [activeHL, setActiveHL] = useState<PageHighlight | null>(null);
-  const [chunkPos, setChunkPos] = useState({ i: 0, n: 0 });
-  const [ttsFallback, setTtsFallback] = useState(false);
+  /** 听书（TTS）：面板开关；播放状态订阅全局会话（离开阅读页仍可在后台继续） */
+  const [listenOpen, setListenOpen] = useState(() => {
+    const s = listenSession.getSnapshot();
+    return !!s && s.bookId === book.id && s.phase !== 'idle' && s.phase !== 'error';
+  });
+  const sessionSnap = useSyncExternalStore(listenSession.subscribe, listenSession.getSnapshot, listenSession.getSnapshot);
+  const sessionHere = sessionSnap && sessionSnap.bookId === book.id ? sessionSnap : null;
+  const listenPhase = sessionHere?.phase ?? 'idle';
+  const activeHL = sessionHere?.highlight ?? null;
+  const chunkPos = sessionHere ? { i: sessionHere.chunkIndex + 1, n: sessionHere.chunkTotal } : { i: 0, n: 0 };
+  const ttsFallback = sessionHere?.fallback ?? false;
+  const listenActiveHere = listenPhase === 'loading' || listenPhase === 'playing' || listenPhase === 'paused';
+  /** 用户手动翻到其他页/章节浏览时暂停自动翻页跟随，但不影响后台朗读继续 */
+  const [followListen, setFollowListen] = useState(true);
   /** 听书音色目录：默认内置；桥接可用时拉 /api/voices 拿真实列表（含控制台添加的讯飞超拟人音色） */
   const [voiceCatalog, setVoiceCatalog] = useState<TtsVoice[]>(TTS_VOICES);
   const [engineReady, setEngineReady] = useState<Record<TtsEngine, boolean>>({ edge: true, xfyun: false });
@@ -103,8 +139,6 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   const packJobRef = useRef<{ canceled: boolean; voice: string; rate: number } | null>(null);
   const packUiAtRef = useRef(0);
   const playPress = usePressScale(0.94);
-  const engineRef = useRef<ListenEngine | null>(null);
-  const listeningRef = useRef(false);
   const prefsRef = useRef(prefs);
   prefsRef.current = prefs;
   const bridgeBaseRef = useRef(bridge.base);
@@ -166,7 +200,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
             const first = list.find((v) => v.engine === alt);
             if (first) {
               setPrefs({ voice: first.id });
-              if (engineRef.current?.isActive()) engineRef.current.setOptions({ voice: first.id });
+              if (listenSession.isActive(book.id)) listenSession.setOptions({ voice: first.id });
             }
           }
         }
@@ -195,9 +229,9 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
 
   const fontSize = prefs.fontSize;
   /** 顶部标题栏是浮层：显隐都保留同样的顶部留白，标题栏浮在留白上，不遮挡正文也不触发重新分页 */
-  const topPad = TOP_RESERVE;
-  /** 底栏同为浮层：分页高度与工具栏显隐无关，避免点正文切工具栏时页面跳动 */
-  const bottomSafe = desktop ? 26 : Math.max(insets.bottom, 8) + 20;
+  const topPad = desktop ? TOP_RESERVE : TOP_RESERVE_MOBILE;
+  /** 底栏同为浮层：分页高度与工具栏显隐无关，避免点正文切工具栏时页面跳动；底部固定预留页脚「页码」高度，正文不与页码重叠 */
+  const bottomSafe = desktop ? 26 : bottomInset + 22;
   const contentW = desktop
     ? Math.max(160, Math.min(layout.width - 96, 760))
     : Math.max(160, layout.width - 48);
@@ -210,16 +244,49 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
       height: contentH,
       fontSize,
       fontFamily: bodyFont,
+      lineSpacing: prefs.lineSpacing,
     });
-  }, [chapters, layout.width, layout.height, contentW, contentH, fontSize, bodyFont]);
+  }, [chapters, layout.width, layout.height, contentW, contentH, fontSize, bodyFont, prefs.lineSpacing]);
   pagedRef.current = paged;
+
+  /** 上下滚动模式排版：直接复用分页折行结果，避免整本书重复折行；ReaderScroll 内再做章节虚拟化 */
+  const scrollLayout = useMemo(() => {
+    if (prefs.turn !== 'scroll' || !paged || !chapters || !chapters.length) return null;
+    return scrollLayoutFromPaged(paged, chapters.length);
+  }, [prefs.turn, paged, chapters]);
 
   const activeIndex = paged ? Math.min(Math.max(0, pageIndex), Math.max(0, paged.pages.length - 1)) : 0;
   const currentPage = paged?.pages[activeIndex] ?? null;
-  const chapterIndex = currentPage?.chapterIndex ?? 0;
+  const chapterIndex =
+    prefs.turn === 'scroll'
+      ? Math.min(scrollChapter, Math.max(0, (chapters?.length ?? 1) - 1))
+      : currentPage?.chapterIndex ?? 0;
   const chapter = chapters ? chapters[chapterIndex] ?? chapters[0] : null;
-  const lineHeight = paged?.lineHeight ?? Math.round(fontSize * 1.95);
+  const lineHeight =
+    prefs.turn === 'scroll'
+      ? scrollLayout?.lineHeight ?? Math.round(fontSize * prefs.lineSpacing)
+      : paged?.lineHeight ?? Math.round(fontSize * prefs.lineSpacing);
   const pageHighlight = activeHL && activeHL.chapterIndex === chapterIndex ? activeHL : null;
+
+  /** 滚动模式首次挂载时的定位锚点：首次打开按上次进度定位；切换自左右分页时按当前页定位 */
+  let scrollInit: { chapterIndex: number; inner: number } | null = null;
+  if (paged && chapters && paged.pages.length) {
+    if (!restored.current) {
+      const idx0 = findStartPage(paged, chapters, initialRef.current.progress, initialRef.current.at);
+      const pg0 = paged.pages[idx0];
+      if (pg0) {
+        scrollInit = {
+          chapterIndex: pg0.chapterIndex,
+          inner: pg0.pageCount <= 1 ? 0 : pg0.pageIndex / (pg0.pageCount - 1),
+        };
+      }
+    } else if (currentPage) {
+      scrollInit = {
+        chapterIndex: currentPage.chapterIndex,
+        inner: currentPage.pageCount <= 1 ? 0 : currentPage.pageIndex / (currentPage.pageCount - 1),
+      };
+    }
+  }
 
   if (chapters) chaptersRef.current = chapters;
   pageIndexRef.current = activeIndex;
@@ -238,6 +305,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     setFontOpen(false);
     setListenOpen(false);
     setThemeOpen(false);
+    setTurnOpen(false);
     setChrome((v) => !v);
   };
 
@@ -276,9 +344,11 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     }
     if (res.readable === false) {
       showToast('已下载，但该格式正文暂不支持解析');
+      setDownloadDone({ name: res.name || book.title, bytes: res.bytes, readable: false, cloudPending: res.cloudPending });
       return;
     }
     showToast(res.cloudPending ? '已下载到本机，正在同步到云端' : '已下载到本机');
+    setDownloadDone({ name: res.name || book.title, bytes: res.bytes, readable: true, cloudPending: res.cloudPending });
     setReloadKey((k) => k + 1);
   }, [book, bookDownloading, downloadShelfBook, showToast]);
 
@@ -306,6 +376,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
         latestGlobal.current = pct;
         setProgress(pct);
         lastChapterAt.current = chaptersRef.current[page.chapterIndex]?.t;
+        if (prefsRef.current.turn === 'scroll') setScrollChapter(page.chapterIndex);
       }
     } else {
       const idx = findStartPage(paged, chaptersRef.current, latestGlobal.current, lastChapterAt.current);
@@ -318,9 +389,9 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     setLayout((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
   }, []);
 
-  /** 翻页回调：更新页码、顶部进度条与跨端阅读进度 */
+  /** 翻页回调：更新页码、顶部进度条与跨端阅读进度；播放中手动翻页只切浏览位置，不打断朗读 */
   const handlePageIndexChange = useCallback(
-    (next: number) => {
+    (next: number, autoFollow = false) => {
       const p = pagedRef.current;
       const list = chaptersRef.current;
       const page = p?.pages[next];
@@ -331,6 +402,20 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
       latestGlobal.current = pct;
       setProgress(pct);
       lastChapterAt.current = list[page.chapterIndex]?.t;
+      if (!autoFollow) {
+        const snap = listenSession.getSnapshot();
+        const listeningHere =
+          !!snap &&
+          snap.bookId === book.id &&
+          (snap.phase === 'loading' || snap.phase === 'playing' || snap.phase === 'paused');
+        if (listeningHere && snap?.highlight) {
+          const hl = snap.highlight;
+          const onListenPage = findPageAt(p, hl.chapterIndex, hl.p, hl.s) === next;
+          setFollowListen(onListenPage);
+        } else if (!listeningHere) {
+          setFollowListen(true);
+        }
+      }
       if (wasInShelf) {
         if (saveTimer.current) clearTimeout(saveTimer.current);
         saveTimer.current = setTimeout(() => {
@@ -341,42 +426,115 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     [book.id, updateProgress, wasInShelf]
   );
 
-  const jumpChapter = useCallback(
-    (i: number) => {
+  /** 滚动模式位置回调：与分页模式共用进度百分比、章节记录与云端进度保存 */
+  const handleScrollPosition = useCallback(
+    (ci: number, inner: number, autoFollow = false) => {
+      const list = chaptersRef.current;
+      if (!list.length) return;
+      const idx = Math.max(0, Math.min(list.length - 1, Math.floor(ci)));
+      const frac = Math.max(0, Math.min(1, inner));
+      const pct = Math.max(0, Math.min(100, Math.round(((idx + frac) / list.length) * 100)));
+      setScrollChapter(idx);
+      latestGlobal.current = pct;
+      setProgress(pct);
+      lastChapterAt.current = list[idx]?.t;
+      if (!autoFollow) {
+        const snap = listenSession.getSnapshot();
+        const listeningHere =
+          !!snap &&
+          snap.bookId === book.id &&
+          (snap.phase === 'loading' || snap.phase === 'playing' || snap.phase === 'paused');
+        if (listeningHere) setFollowListen(false);
+      }
+      if (wasInShelf) {
+        if (saveTimer.current) clearTimeout(saveTimer.current);
+        saveTimer.current = setTimeout(() => {
+          updateProgress(book.id, pct, list[idx]?.t);
+        }, 200);
+      }
+    },
+    [book.id, updateProgress, wasInShelf]
+  );
+
+  /** 切换翻页方式：从上下滚动切回左右分页时，按滚动位置换算回对应页码 */
+  const prevTurnRef = useRef(prefs.turn);
+  useEffect(() => {
+    const prev = prevTurnRef.current;
+    if (prev === prefs.turn) return;
+    prevTurnRef.current = prefs.turn;
+    if (prev === 'scroll' && prefs.turn !== 'scroll') {
       const p = pagedRef.current;
       const list = chaptersRef.current;
-      if (!p || !list[i]) return;
+      if (p && list.length) {
+        const idx = findStartPage(p, list, latestGlobal.current, lastChapterAt.current);
+        pageIndexRef.current = idx;
+        setPageIndex(idx);
+      }
+    }
+  }, [prefs.turn]);
+
+  const jumpChapter = useCallback(
+    (i: number) => {
+      const list = chaptersRef.current;
+      if (!list[i]) return;
       setTocOpen(false);
+      if (prefsRef.current.turn === 'scroll') {
+        // 滚动模式：交给 ReaderScroll 滚到目标章首，并更新进度
+        setScrollJump({ chapterIndex: i, nonce: Date.now() });
+        return;
+      }
+      const p = pagedRef.current;
+      if (!p) return;
       const start = p.chapterStarts[i];
       if (start === undefined) return;
-      if (start === pageIndexRef.current) return;
-      handlePageIndexChange(start);
+      // 只切换正在浏览的位置；正在播放的听书会话保持原样继续，不重启也不暂停
+      if (start !== pageIndexRef.current) handlePageIndexChange(start);
     },
     [handlePageIndexChange]
   );
+
+  /* 分页模式：朗读进度走到别的页时自动翻页跟随；用户手动翻去别页浏览时暂停跟随，但后台朗读继续 */
+  useEffect(() => {
+    if (prefs.turn === 'scroll') return;
+    if (!activeHL || !followListen) return;
+    const pagedNow = pagedRef.current;
+    if (!pagedNow) return;
+    const target = findPageAt(pagedNow, activeHL.chapterIndex, activeHL.p, activeHL.s);
+    if (target >= 0 && target !== pageIndexRef.current) handlePageIndexChange(target, true);
+  }, [activeHL, paged, handlePageIndexChange, followListen, prefs.turn]);
+
+  /* 听书结束后恢复默认跟随，下次从当前页开始听时自动翻页 */
+  useEffect(() => {
+    if (!listenActiveHere) setFollowListen(true);
+  }, [listenActiveHere]);
 
   const stepFont = (d: number) => {
     setPrefs({ fontSize: Math.max(15, Math.min(24, fontSize + d)) });
   };
 
+  const stepLineSpacing = (d: number) => {
+    setPrefs({ lineSpacing: clampLineSpacing(prefs.lineSpacing + d * LINE_SPACING_STEP) });
+  };
+
+  const openFontPop = () => {
+    setTurnOpen(false);
+    setFontOpen((v) => !v);
+  };
+
+  const openTurnPicker = () => {
+    setFontOpen(false);
+    setTurnOpen((v) => !v);
+  };
+
   const openThemePicker = () => {
     setFontOpen(false);
+    setTurnOpen(false);
     setThemeOpen(true);
   };
 
-  /* ---------- 听书（TTS 神经语音，本机桥接合成；失败回退系统朗读） ---------- */
-  const getEngine = () => {
-    if (!engineRef.current) engineRef.current = new ListenEngine();
-    return engineRef.current;
-  };
-
+  /* ---------- 听书（TTS 神经语音，本机桥接合成；原生端后台播放由 listenSession 托管） ---------- */
   const stopListening = useCallback(() => {
-    listeningRef.current = false;
-    engineRef.current?.stop();
-    setListenPhase('idle');
-    setActiveHL(null);
-    setTtsFallback(false);
-    setChunkPos({ i: 0, n: 0 });
+    listenSession.stop();
   }, []);
 
   const startListeningAt = useCallback(
@@ -390,104 +548,66 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
         return;
       }
       const p = prefsRef.current;
-      listeningRef.current = true;
       setListenOpen(true);
-      setTtsFallback(false);
-      setActiveHL(null);
-      setChunkPos({ i: 1, n: chunks.length });
-      getEngine().start(
-        chunks,
-        {
-          onPhase: (ph) => setListenPhase(ph),
-          onChunk: (i, c, total) => {
-            setChunkPos({ i: i + 1, n: total });
-            setActiveHL({ chapterIndex: chapIdx, p: c.p, s: c.s, e: c.e });
-            // 朗读进度走到别的页时自动翻页跟随，保证高亮句子始终可见
-            const pagedNow = pagedRef.current;
-            if (pagedNow && listeningRef.current) {
-              const target = findPageAt(pagedNow, chapIdx, c.p, c.s);
-              if (target >= 0 && target !== pageIndexRef.current) handlePageIndexChange(target);
-            }
-          },
-          onFallback: () => {
-            setTtsFallback(true);
-            const offline = typeof navigator !== 'undefined' && navigator.onLine === false;
-            showToast(offline ? '离线且未缓存当前音色语音，已切换系统朗读' : '神经语音不可用，已切换系统朗读');
-          },
-          onError: (msg) => {
-            listeningRef.current = false;
-            setActiveHL(null);
-            showToast(msg);
-          },
-          onFinish: () => {
-            if (!listeningRef.current) return;
-            const cur = chapterIndexRef.current;
-            if (cur + 1 < chaptersRef.current.length) {
-              jumpChapter(cur + 1); // 章节切换后由下方 effect 自动接着朗读
-            } else {
-              listeningRef.current = false;
-              setActiveHL(null);
-              setListenPhase('idle');
-              showToast('已朗读到全书末尾');
-            }
-          },
-        },
-        { base: bridgeBaseRef.current, voice: p.voice, rate: p.ttsRate }
-      );
+      setFollowListen(true);
+      listenSession.start({
+        bookId: book.id,
+        bookTitle: book.title,
+        chapters: list,
+        chapterIndex: chapIdx,
+        voice: p.voice,
+        rate: p.ttsRate,
+        base: bridgeBaseRef.current,
+        onProgress: (id, pct, at) => updateProgress(id, pct, at),
+        onNotice: (msg) => showToast(msg),
+      });
     },
-    [handlePageIndexChange, jumpChapter, showToast]
+    [book.id, book.title, updateProgress, showToast]
   );
   startListenRef.current = startListeningAt;
   const chapterIndexRef = useRef(chapterIndex);
   chapterIndexRef.current = chapterIndex;
 
-  /* 听书中章节发生变化（读完自动续下一章 / 目录跳章）→ 自动朗读新章节 */
-  useEffect(() => {
-    if (!listeningRef.current) return;
-    startListenRef.current?.(chapterIndex);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [chapterIndex]);
-
-  /* 离开阅读器：停掉朗读，释放音频与内存缓存，并取消未完成的离线语音下载 */
+  /* 离开阅读器：取消未完成的离线语音下载；Web 端停掉朗读，原生端保留全局会话继续后台播放 */
   useEffect(() => {
     return () => {
-      listeningRef.current = false;
       const job = packJobRef.current;
       if (job) {
         job.canceled = true;
         packJobRef.current = null;
       }
-      engineRef.current?.dispose();
-      engineRef.current = null;
+      if (Platform.OS === 'web') listenSession.stop();
     };
   }, []);
 
+  /** 点击「听书」只打开面板，不自动开始朗读；要点面板里的播放键才会从当前章节开始 */
   const toggleListen = () => {
     setFontOpen(false);
-    if (listenOpen) {
-      setListenOpen(false);
-      return;
-    }
-    setListenOpen(true);
-    if (!engineRef.current?.isActive()) startListenRef.current?.(chapterIndexRef.current);
+    setTurnOpen(false);
+    setListenOpen((v) => !v);
+  };
+
+  /** 字号浮层与手机端听书面板是浮在正文上的非模态浮层：点击外部先收起它们；
+   *  同时用透明遮罩挡住正文点击，避免关浮层的那一下穿透去翻页或切换工具栏。 */
+  const transientPopVisible = fontOpen || (!desktop && listenOpen);
+  const dismissTransientPops = () => {
+    setFontOpen(false);
+    if (!desktop) setListenOpen(false);
   };
 
   const toggleListenPlay = () => {
-    const eng = engineRef.current;
-    if (!eng || !eng.isActive()) {
+    if (!listenSession.isActive(book.id)) {
       startListenRef.current?.(chapterIndexRef.current);
       return;
     }
-    eng.toggle();
+    listenSession.toggle();
   };
 
   const pickVoice = (id: string) => {
     setPrefs({ voice: id });
-    const eng = engineRef.current;
-    if (eng?.isActive()) {
-      setTtsFallback(false);
+    if (listenSession.isActive(book.id)) {
       // 只更新音色参数，不重启/不自动开始朗读（新音色从下一句起生效）
-      eng.setOptions({ voice: id });
+      listenSession.setOptions({ voice: id });
     }
   };
 
@@ -598,15 +718,12 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
 
   const pickRate = (rate: number) => {
     setPrefs({ ttsRate: rate });
-    const eng = engineRef.current;
-    if (eng?.isActive()) {
-      setTtsFallback(false);
-      eng.setOptions({ rate });
-    }
+    if (listenSession.isActive(book.id)) listenSession.setOptions({ rate });
   };
 
   const handleClose = () => {
-    stopListening();
+    // Web / H5 离开阅读器即停止；原生端继续后台播放，可从锁屏或书架迷你条控制
+    if (Platform.OS === 'web') stopListening();
     onClose();
   };
 
@@ -649,7 +766,11 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     [chapters]
   );
 
-  const circleStyle = [styles.toolCircle, { backgroundColor: theme.glass, borderColor: theme.rim }];
+  const circleStyle = [
+    styles.toolCircle,
+    !desktop && styles.toolCircleMob,
+    { backgroundColor: theme.glass, borderColor: theme.rim },
+  ];
 
   const listenPanel = listenOpen ? (
     <View
@@ -683,6 +804,17 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
             {curVoiceName} · {curVoiceDesc}
           </Text>
         </View>
+        {listenActiveHere ? (
+          <Pressable
+            style={({ pressed }) => [styles.listenStopBtn, { borderColor: theme.line }, pressed && { opacity: 0.55 }]}
+            onPress={stopListening}
+            accessibilityRole="button"
+            accessibilityLabel="停止朗读"
+            hitSlop={6}
+          >
+            <Text style={[styles.listenStopTxt, { color: theme.ink2 }]}>停止</Text>
+          </Pressable>
+        ) : null}
         <Pressable
           style={({ pressed }) => [styles.listenClose, pressed && { opacity: 0.55 }]}
           onPress={() => setListenOpen(false)}
@@ -707,6 +839,20 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
             ]}
           />
         </View>
+      ) : null}
+
+      {/* 用户正在翻看其他页面：提示朗读仍在继续，可一键回到当前朗读句 */}
+      {listenActiveHere && !followListen ? (
+        <Pressable
+          style={({ pressed }) => [styles.followBar, { backgroundColor: theme.well }, pressed && { opacity: 0.7 }]}
+          onPress={() => setFollowListen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="回到朗读位置"
+        >
+          <Text style={[styles.followTxt, { color: theme.ink2 }]} numberOfLines={1}>
+            正在浏览其他页面 · 点此回到朗读位置
+          </Text>
+        </Pressable>
       ) : null}
 
       {/* 引擎：分段控件 */}
@@ -887,6 +1033,61 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     </View>
   ) : null;
 
+  /** 页脚（页码）固定在底部不动：显示工具栏时完全被工具栏盖住，收起工具栏即可在底部看到；正文区始终为页脚留出空间 */
+  const footerBottom = desktop ? 4 : bottomInset;
+
+  /* 监听浏览器选区：选中正文文字时弹出「写笔记」入口（节流，避免拖选过程中频繁整页重渲染） */
+  useEffect(() => {
+    if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const readSel = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        const next = getSelectionTextWithin().slice(0, 800);
+        if (next !== selQuoteRef.current) setSelQuote(next);
+      }, 120);
+    };
+    document.addEventListener('selectionchange', readSel);
+    return () => {
+      if (timer) clearTimeout(timer);
+      document.removeEventListener('selectionchange', readSel);
+    };
+  }, []);
+
+  const openNoteFromSelection = useCallback(() => {
+    const quote = getSelectionTextWithin().slice(0, 800) || selQuoteRef.current;
+    if (!quote) return;
+    const ch = chaptersRef.current[chapterIndexRef.current];
+    setNoteText('');
+    setNoteDraft({ quote, chapterIndex: chapterIndexRef.current, chapterTitle: ch?.t || `第 ${chapterIndexRef.current + 1} 章` });
+    setSelQuote('');
+    // 收起系统选区手柄，避免与笔记输入弹层互相打架
+    clearWebSelection();
+  }, []);
+
+  const closeNoteCompose = useCallback(() => {
+    setNoteDraft(null);
+    setNoteText('');
+    clearWebSelection();
+  }, []);
+
+  const saveNote = useCallback(() => {
+    const text = noteText.trim();
+    if (!noteDraft || !text) return;
+    addReaderNote({
+      bookId: book.id,
+      chapterIndex: noteDraft.chapterIndex,
+      chapterTitle: noteDraft.chapterTitle,
+      quote: noteDraft.quote,
+      text,
+    });
+    setNoteDraft(null);
+    setNoteText('');
+    clearWebSelection();
+    showToast('笔记已保存');
+  }, [book.id, noteDraft, noteText, showToast]);
+
   return (
     <Animated.View
       style={[
@@ -995,10 +1196,11 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                   </View>
                   <View style={styles.deskTopRight}>
                     <ToolChip compact={listenOpen} icon="toc" label={deskToc ? '收起目录' : '目录'} active={deskToc} theme={theme} onPress={() => setDeskToc((v) => !v)} />
+                    <ToolChip compact={listenOpen} icon="turn" label="翻页" active={turnOpen} theme={theme} onPress={openTurnPicker} />
                     <ToolChip compact={listenOpen} icon="headphones" label="听书" active={listenOpen} theme={theme} onPress={toggleListen} />
-                    <ToolChip compact={listenOpen} icon="type" label="字号" active={fontOpen} theme={theme} onPress={() => setFontOpen((v) => !v)} />
+                    <ToolChip compact={listenOpen} icon="type" label="字号" active={fontOpen} theme={theme} onPress={openFontPop} />
                     <ToolChip compact={listenOpen} icon={themeIcon} label={themeLabel} theme={theme} onPress={openThemePicker} />
-                    <ToolChip compact={listenOpen} icon="note" label="笔记" theme={theme} onPress={() => showToast('笔记功能后续接入：选中划线、批注、导出')} />
+                    <ToolChip compact={listenOpen} icon="note" label="笔记" theme={theme} onPress={() => setNoteListOpen(true)} />
                   </View>
                 </View>
               ) : (
@@ -1009,7 +1211,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                     accessibilityRole="button"
                     accessibilityLabel="返回"
                   >
-                    <Icon name="back" size={20} color={theme.ink} />
+                    <Icon name="back" size={desktop ? 20 : 18} color={theme.ink} />
                   </Pressable>
                   <Text style={[styles.headTitle, { color: theme.ink2 }]} numberOfLines={1}>
                     {book.title}
@@ -1021,7 +1223,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                     accessibilityRole="button"
                     accessibilityLabel="目录"
                   >
-                    <Icon name="toc" size={20} color={theme.ink} />
+                    <Icon name="toc" size={desktop ? 20 : 18} color={theme.ink} />
                   </Pressable>
                 </View>
               )}
@@ -1039,7 +1241,54 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
               </View>
             </Animated.View>
 
-            {currentPage && paged ? (
+            {/* 字号 / 手机听书浮层的透明遮罩：点击浮层外只收起浮层，不触发底层翻页 */}
+            {transientPopVisible ? (
+              <Pressable
+                testID="reader-pop-backdrop"
+                accessibilityRole="button"
+                accessibilityLabel="关闭弹窗"
+                onPress={dismissTransientPops}
+                style={styles.popBackdrop}
+              />
+            ) : null}
+
+            {prefs.turn === 'scroll' && scrollLayout && chapters && chapters.length ? (
+              <View
+                testID="reader-content"
+                style={{
+                  flex: 1,
+                  paddingTop: topPad,
+                  paddingBottom: 0,
+                }}
+              >
+                <ReaderScroll
+                  chapters={chapters}
+                  layout={scrollLayout}
+                  theme={theme}
+                  fontSize={fontSize}
+                  bodyFont={bodyFont}
+                  desktop={desktop}
+                  contentWidth={contentW}
+                  bottomPad={bottomSafe + (desktop ? 14 : 6)}
+                  initialChapter={scrollInit?.chapterIndex ?? 0}
+                  initialInner={scrollInit?.inner ?? 0}
+                  jump={scrollJump}
+                  highlight={activeHL}
+                  followHighlight={followListen}
+                  onTapCenter={toggleChrome}
+                  onPositionChange={handleScrollPosition}
+                />
+                <View
+                  testID="reader-page-footer"
+                  style={[styles.pageFooter, { bottom: footerBottom }]}
+                  pointerEvents="none"
+                >
+                  <Text style={[styles.pageFooterTxt, { color: theme.ink2 }]}>
+                    第 {chapterIndex + 1} / {chapters.length} 章 · {Math.round(progress)}%
+                  </Text>
+                </View>
+              </View>
+            ) : currentPage && paged ? (
               <View
                 testID="reader-content"
                 style={{
@@ -1066,16 +1315,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                 />
                 <View
                   testID="reader-page-footer"
-                  style={[
-                    styles.pageFooter,
-                    {
-                      bottom: desktop
-                        ? 4
-                        : chrome
-                          ? bottomInset + 68
-                          : Math.max(insets.bottom, 8) + 4,
-                    },
-                  ]}
+                  style={[styles.pageFooter, { bottom: footerBottom }]}
                   pointerEvents="none"
                 >
                   <Text style={[styles.pageFooterTxt, { color: theme.ink2 }]}>
@@ -1095,11 +1335,36 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                   </Text>
                   <View style={{ alignSelf: 'stretch', marginTop: 18 }}>
                     <PrimaryButton
-                      label={bookDownloading ? '下载中…' : '下载到本机'}
+                      label={bookDownloading ? downloadStageText(downloadProgress[book.id]) : '下载到本机'}
                       icon="download"
                       onPress={onDownloadBook}
                       busy={bookDownloading}
                     />
+                    {bookDownloading ? (
+                      <>
+                        <View style={[styles.dlTrack, { backgroundColor: theme.well }]}>
+                          <View
+                            style={[
+                              styles.dlFill,
+                              {
+                                width: `${downloadPercent(downloadProgress[book.id])}%`,
+                                backgroundColor: theme.tint,
+                              },
+                            ]}
+                          />
+                        </View>
+                        <Text style={[styles.dlHint, { color: theme.ink2 }]}>
+                          {(() => {
+                            const p = downloadProgress[book.id];
+                            if (!p) return '正在准备下载…';
+                            if (p.stage === 'downloading' && p.total && p.loaded !== undefined) {
+                              return `${formatBytes(p.loaded)} / ${formatBytes(p.total)}`;
+                            }
+                            return downloadStageText(p);
+                          })()}
+                        </Text>
+                      </>
+                    ) : null}
                   </View>
                 </View>
               </View>
@@ -1131,24 +1396,53 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                 style={desktop ? [styles.popWrapDesk, { opacity: chromeAnim }] : [styles.popWrap, { bottom: bottomInset + 62 + 12, opacity: chromeAnim }]}
               >
                 <View style={[styles.pop, { backgroundColor: theme.glass, borderColor: theme.rim }]}>
-                  <Text style={[styles.popLab, { color: theme.ink2 }]}>字号</Text>
-                  <Pressable
-                    style={[styles.popStep, { backgroundColor: theme.well }]}
-                    onPress={() => stepFont(-1)}
-                    accessibilityRole="button"
-                    accessibilityLabel="减小字号"
-                  >
-                    <Icon name="minus" size={18} color={theme.ink} />
-                  </Pressable>
-                  <Text style={[styles.popVal, { color: theme.ink }]}>{fontSize}</Text>
-                  <Pressable
-                    style={[styles.popStep, { backgroundColor: theme.well }]}
-                    onPress={() => stepFont(1)}
-                    accessibilityRole="button"
-                    accessibilityLabel="增大字号"
-                  >
-                    <Icon name="plus" size={18} color={theme.ink} />
-                  </Pressable>
+                  <View style={styles.popRow}>
+                    <Text style={[styles.popLab, { color: theme.ink2 }]}>字号</Text>
+                    <Pressable
+                      style={[styles.popStep, { backgroundColor: theme.well }]}
+                      onPress={() => stepFont(-1)}
+                      accessibilityRole="button"
+                      accessibilityLabel="减小字号"
+                    >
+                      <Icon name="minus" size={18} color={theme.ink} />
+                    </Pressable>
+                    <Text testID="font-size-val" style={[styles.popVal, { color: theme.ink }]}>
+                      {fontSize}
+                    </Text>
+                    <Pressable
+                      style={[styles.popStep, { backgroundColor: theme.well }]}
+                      onPress={() => stepFont(1)}
+                      accessibilityRole="button"
+                      accessibilityLabel="增大字号"
+                    >
+                      <Icon name="plus" size={18} color={theme.ink} />
+                    </Pressable>
+                  </View>
+                  <View style={[styles.popRule, { backgroundColor: theme.line }]} />
+                  <View style={styles.popRow}>
+                    <Text style={[styles.popLab, { color: theme.ink2 }]}>行间距</Text>
+                    <Pressable
+                      style={[styles.popStep, { backgroundColor: theme.well }]}
+                      onPress={() => stepLineSpacing(-1)}
+                      accessibilityRole="button"
+                      accessibilityLabel="减小行间距"
+                      testID="line-spacing-minus"
+                    >
+                      <Icon name="minus" size={18} color={theme.ink} />
+                    </Pressable>
+                    <Text testID="line-spacing-val" style={[styles.popVal, { color: theme.ink }]}>
+                      {prefs.lineSpacing.toFixed(1)}
+                    </Text>
+                    <Pressable
+                      style={[styles.popStep, { backgroundColor: theme.well }]}
+                      onPress={() => stepLineSpacing(1)}
+                      accessibilityRole="button"
+                      accessibilityLabel="增大行间距"
+                      testID="line-spacing-plus"
+                    >
+                      <Icon name="plus" size={18} color={theme.ink} />
+                    </Pressable>
+                  </View>
                 </View>
               </Animated.View>
             ) : null}
@@ -1174,15 +1468,15 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                     },
                   ]}
                 >
-                  <BarButton icon="toc" label="目录" theme={theme} onPress={() => setTocOpen(true)} />
+                  <BarButton icon="turn" label="翻页" theme={theme} active={turnOpen} onPress={openTurnPicker} />
                   <BarButton icon="headphones" label="听书" theme={theme} active={listenOpen} onPress={toggleListen} />
-                  <BarButton icon="type" label="字号" theme={theme} active={fontOpen} onPress={() => setFontOpen((v) => !v)} />
+                  <BarButton icon="type" label="字号" theme={theme} active={fontOpen} onPress={openFontPop} />
                   <BarButton icon={themeIcon} label={themeLabel} theme={theme} onPress={openThemePicker} />
                   <BarButton
                     icon="note"
                     label="笔记"
                     theme={theme}
-                    onPress={() => showToast('笔记功能后续接入：选中划线、批注、导出')}
+                    onPress={() => setNoteListOpen(true)}
                   />
                 </Animated.View>
               </View>
@@ -1226,7 +1520,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
               ? `全书共 ${chapters.length} 章 · 约 ${totalChars.toLocaleString('en-US')} 字 · 来自本机导入`
               : chapters && chapters.length > 1
                 ? '全书共 3 章，取自原型内置样章'
-                : '这本书的正文尚未接入 · 回到书架点右上角导入本机 EPUB / TXT'}
+                : '这本书的正文尚未接入 · 回到书架点右上角导入本机书籍（EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF）'}
           </Text>
         </Sheet>
       )}
@@ -1252,6 +1546,139 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
           />
         </View>
       </Sheet>
+
+      {/* 翻页方式弹窗：底部「翻页」入口 / 桌面顶部「翻页」工具，点选立即生效 */}
+      <Sheet visible={turnOpen} onClose={() => setTurnOpen(false)}>
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>翻页方式</Text>
+          <Text style={styles.sheetSub}>左右翻页支持仿真、滑动、覆盖等效果，也可像网页一样上下连续滚动</Text>
+        </View>
+        <View style={styles.sheetBody}>
+          <TurnPicker
+            value={prefs.turn}
+            onChange={(k) => {
+              setPrefs({ turn: k });
+              setTurnOpen(false);
+              showToast(`翻页方式：${turnLabel(k)}`);
+            }}
+          />
+        </View>
+      </Sheet>
+
+      {/* 选中正文后的悬浮入口：写笔记（位于底栏上方） */}
+      {selQuote && !noteDraft ? (
+        <View pointerEvents="box-none" style={[styles.selBar, { bottom: desktop ? 24 : bottomInset + 74 }]}>
+          <Pressable
+            testID="selection-note-btn"
+            accessibilityRole="button"
+            accessibilityLabel="写笔记"
+            onPress={openNoteFromSelection}
+            style={({ pressed }) => [styles.selBtn, { backgroundColor: theme.ink, opacity: pressed ? 0.82 : 1 }]}
+          >
+            <Icon name="note" size={15} color={theme.bg} />
+            <Text style={[styles.selBtnTxt, { color: theme.bg }]}>写笔记</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      {/* 写笔记弹层：摘录原文 + 输入想法 */}
+      <Sheet visible={!!noteDraft} onClose={closeNoteCompose}>
+        {noteDraft ? (
+          <>
+            <View style={styles.sheetHead}>
+              <Text style={styles.sheetTitle}>写笔记</Text>
+              <Text style={styles.sheetSub} numberOfLines={1}>
+                {noteDraft.chapterTitle}
+              </Text>
+            </View>
+            <View style={styles.sheetBody}>
+              <View style={styles.noteQuoteBox}>
+                <Text style={styles.noteQuoteTxt} numberOfLines={4}>
+                  {noteDraft.quote}
+                </Text>
+              </View>
+              <TextInput
+                testID="note-input"
+                style={styles.noteInput}
+                value={noteText}
+                onChangeText={setNoteText}
+                placeholder="写下这一刻的想法…"
+                placeholderTextColor={colors.ink3}
+                multiline
+                textAlignVertical="top"
+                accessibilityLabel="笔记内容"
+              />
+              <View style={styles.noteActions}>
+                <Pressable
+                  onPress={closeNoteCompose}
+                  style={[styles.noteActionBtn, styles.noteCancelBtn]}
+                  accessibilityRole="button"
+                  accessibilityLabel="取消写笔记"
+                >
+                  <Text style={styles.noteCancelTxt}>取消</Text>
+                </Pressable>
+                <Pressable
+                  testID="note-save-btn"
+                  onPress={saveNote}
+                  disabled={!noteText.trim()}
+                  style={[styles.noteActionBtn, styles.noteSaveBtn, !noteText.trim() && { opacity: 0.4 }]}
+                  accessibilityRole="button"
+                  accessibilityLabel="保存笔记"
+                >
+                  <Text style={styles.noteSaveTxt}>保存笔记</Text>
+                </Pressable>
+              </View>
+            </View>
+          </>
+        ) : null}
+      </Sheet>
+
+      {/* 笔记列表弹层 */}
+      <Sheet visible={noteListOpen} onClose={() => setNoteListOpen(false)}>
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>笔记</Text>
+          <Text style={styles.sheetSub}>
+            {bookNotes.length
+              ? `《${book.title}》共 ${bookNotes.length} 条 · 长按正文选中文字可继续摘录`
+              : '长按正文选中文字，点「写笔记」即可记录'}
+          </Text>
+        </View>
+        {bookNotes.length ? (
+          <ScrollView style={styles.noteList} showsVerticalScrollIndicator={false}>
+            {bookNotes.map((n) => (
+              <View key={n.id} testID={`note-row-${n.id}`} style={styles.noteRow}>
+                <Text style={styles.noteRowHead} numberOfLines={1}>
+                  {n.chapterTitle} · {formatNoteTime(n.createdAt)}
+                </Text>
+                <View style={styles.noteRowQuoteBox}>
+                  <Text style={styles.noteRowQuote} numberOfLines={3}>
+                    {n.quote}
+                  </Text>
+                </View>
+                <Text style={styles.noteRowText}>{n.text}</Text>
+                <Pressable
+                  onPress={() => {
+                    deleteReaderNote(n.id);
+                    showToast('已删除笔记');
+                  }}
+                  style={styles.noteDel}
+                  accessibilityRole="button"
+                  accessibilityLabel="删除笔记"
+                >
+                  <Text style={styles.noteDelTxt}>删除</Text>
+                </Pressable>
+              </View>
+            ))}
+            <View style={{ height: 16 }} />
+          </ScrollView>
+        ) : (
+          <View style={styles.noteEmpty}>
+            <Text style={styles.noteEmptyTxt}>在正文里长按并拖动，选中想记住的句子，再点弹出的「写笔记」。</Text>
+          </View>
+        )}
+      </Sheet>
+
+      <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
     </Animated.View>
   );
 }
@@ -1374,8 +1801,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
     paddingHorizontal: 16,
-    paddingTop: 8,
-    paddingBottom: 10,
+    paddingTop: 4,
+    paddingBottom: 4,
   },
   toolCircle: {
     width: 44,
@@ -1385,17 +1812,18 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  toolCircleMob: { width: 38, height: 38, borderRadius: 19 },
   headTitle: {
     flex: 1,
     textAlign: 'center',
     fontFamily: fonts.sans,
-    fontSize: 17,
-    lineHeight: 23,
+    fontSize: 15.5,
+    lineHeight: 21,
     fontWeight: '500',
     marginHorizontal: 10,
   },
-  progTrack: { height: 4, borderRadius: 2, overflow: 'hidden', marginHorizontal: 24 },
-  progFill: { height: 4, borderRadius: 2 },
+  progTrack: { height: 3, borderRadius: 1.5, overflow: 'hidden', marginHorizontal: 24 },
+  progFill: { height: 3, borderRadius: 1.5 },
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center', gap: 12 },
   missingWrap: {
     flex: 1,
@@ -1417,6 +1845,9 @@ const styles = StyleSheet.create({
   missingIcon: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
   missingTitle: { fontFamily: fonts.sans, fontSize: 19, lineHeight: 26, fontWeight: '600', marginTop: 16 },
   missingDesc: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 22, textAlign: 'center', marginTop: 8 },
+  dlTrack: { height: 4, borderRadius: 2, overflow: 'hidden', marginTop: 12 },
+  dlFill: { height: 4, borderRadius: 2 },
+  dlHint: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, textAlign: 'center', marginTop: 8, ...tabular },
   pageFooter: { position: 'absolute', left: 0, right: 0, alignItems: 'center', justifyContent: 'center', zIndex: 40 },
   pageFooterTxt: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 16, ...tabular },
   sheetHead: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12 },
@@ -1424,24 +1855,25 @@ const styles = StyleSheet.create({
   sheetSub: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.ink2, marginTop: 4 },
   sheetBody: { paddingHorizontal: 20, paddingBottom: 8 },
   popWrap: { position: 'absolute', left: 20, right: 20, alignItems: 'center', zIndex: 85 },
+  popBackdrop: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 20 },
   pop: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 14,
+    alignItems: 'stretch',
     paddingHorizontal: 16,
-    paddingVertical: 10,
+    paddingVertical: 8,
     borderRadius: radius.hero,
     borderWidth: 0.75,
     ...floatingShadow,
   },
-  popLab: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '500' },
-  popStep: { width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center' },
+  popRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
+  popRule: { height: HAIR, marginVertical: 4 },
+  popLab: { width: 48, fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '500' },
+  popStep: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   popVal: {
     fontFamily: fonts.sans,
     fontSize: 17,
     lineHeight: 23,
     fontWeight: '500',
-    minWidth: 30,
+    minWidth: 38,
     textAlign: 'center',
     ...tabular,
   },
@@ -1464,6 +1896,10 @@ const styles = StyleSheet.create({
   listenStatus: { fontFamily: fonts.sans, fontSize: 17, lineHeight: 23, fontWeight: '500', ...tabular },
   listenSub: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, marginTop: 2 },
   listenClose: { width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' },
+  listenStopBtn: { height: 28, paddingHorizontal: 9, borderRadius: 14, borderWidth: 1, alignItems: 'center', justifyContent: 'center' },
+  listenStopTxt: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 16, fontWeight: '500' },
+  followBar: { borderRadius: radius.control, paddingHorizontal: 11, paddingVertical: 8, marginBottom: 10, alignItems: 'center' },
+  followTxt: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 16, fontWeight: '500' },
   listenProg: { height: 2, borderRadius: 1, overflow: 'hidden', marginTop: -6 },
   listenProgFill: { height: 2, borderRadius: 1 },
   seg: { flexDirection: 'row', borderRadius: radius.control, padding: 3, gap: 3 },
@@ -1570,4 +2006,66 @@ const styles = StyleSheet.create({
     lineHeight: 21,
     color: colors.ink2,
   },
+  selBar: { position: 'absolute', left: 0, right: 0, alignItems: 'center', zIndex: 95 },
+  selBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    height: 38,
+    borderRadius: 19,
+    paddingHorizontal: 16,
+    ...floatingShadow,
+  },
+  selBtnTxt: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 19, fontWeight: '500' },
+  noteQuoteBox: {
+    backgroundColor: colors.well,
+    borderRadius: radius.control,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.tint,
+  },
+  noteQuoteTxt: { fontFamily: fonts.sans, fontSize: 13.5, lineHeight: 21, color: colors.ink2 },
+  noteInput: {
+    marginTop: 12,
+    minHeight: 96,
+    maxHeight: 180,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    fontFamily: fonts.sans,
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.ink,
+    backgroundColor: '#FFFFFF',
+  },
+  noteActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  noteActionBtn: { flex: 1, height: 44, borderRadius: radius.control, alignItems: 'center', justifyContent: 'center' },
+  noteCancelBtn: { backgroundColor: colors.well },
+  noteCancelTxt: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 20, fontWeight: '500', color: colors.ink2 },
+  noteSaveBtn: { backgroundColor: colors.ink },
+  noteSaveTxt: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 20, fontWeight: '500', color: '#FFFFFF' },
+  noteList: { maxHeight: 420, paddingHorizontal: 20 },
+  noteRow: {
+    paddingVertical: 14,
+    borderBottomWidth: HAIR,
+    borderBottomColor: colors.hairline,
+  },
+  noteRowHead: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, color: colors.ink2, marginBottom: 8 },
+  noteRowQuoteBox: {
+    backgroundColor: colors.well,
+    borderRadius: radius.control,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    borderLeftWidth: 2,
+    borderLeftColor: colors.tint,
+  },
+  noteRowQuote: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 20, color: colors.ink2 },
+  noteRowText: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 23, color: colors.ink, marginTop: 8 },
+  noteDel: { alignSelf: 'flex-start', marginTop: 8, paddingVertical: 4, paddingHorizontal: 2 },
+  noteDelTxt: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.ink3 },
+  noteEmpty: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 28 },
+  noteEmptyTxt: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 22, color: colors.ink2 },
 });

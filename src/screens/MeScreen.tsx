@@ -4,21 +4,18 @@ import { Atmosphere } from '../components/Atmosphere';
 import { GlassPanel } from '../components/Glass';
 import { Icon, type IconName } from '../components/Icon';
 import { ScreenHeader } from '../components/ScreenHeader';
+import { Sheet } from '../components/Sheet';
 import { ThemePicker } from '../components/ThemePicker';
+import { TurnPicker, turnLabel } from '../components/TurnPicker';
 import { colors, fonts, radius, readerThemes, tabular } from '../theme';
 import { PopNumber, Rise } from '../motion';
 import { useStore } from '../store';
-import { hasBookContent } from '../books/storage';
+import { formatBytes } from '../api/bridge';
+import { getBookContentBytes, hasBookContent, offlineDirHint } from '../books/storage';
 import { enterFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
-import type { TurnMode } from '../types';
+import { clampLineSpacing, LINE_SPACING_STEP } from '../reader/prefs';
 import { useIsDesktop } from '../layout';
 
-const TURN_KEYS: { key: TurnMode; label: string }[] = [
-  { key: 'slide', label: '滑动' },
-  { key: 'cover', label: '覆盖' },
-  { key: 'fade', label: '淡入' },
-  { key: 'none', label: '无动画' },
-];
 const HAIR = StyleSheet.hairlineWidth;
 
 function formatSyncTime(ts: number | null): string {
@@ -59,12 +56,20 @@ export function MeScreen() {
     authUser,
     logout,
     cacheShelfOffline,
+    openReader,
   } = useStore();
   const desktop = useIsDesktop();
   const [loggingOut, setLoggingOut] = React.useState(false);
   const [offlineBusy, setOfflineBusy] = React.useState(false);
   const [offlineReady, setOfflineReady] = React.useState(0);
+  /** 本机离线文件目录弹层（已全部下载本机后，按钮变为「打开文件目录」） */
+  const [filesOpen, setFilesOpen] = React.useState(false);
+  const [themeSheetOpen, setThemeSheetOpen] = React.useState(false);
+  const [turnSheetOpen, setTurnSheetOpen] = React.useState(false);
+  const [filesLoading, setFilesLoading] = React.useState(false);
+  const [fileRows, setFileRows] = React.useState<{ id: string; title: string; author: string; bytes: number }[]>([]);
   const initial = (authUser?.username || '藏').trim().slice(0, 1).toUpperCase();
+  const allOffline = shelf.length > 0 && offlineReady >= shelf.length;
 
   React.useEffect(() => {
     let cancelled = false;
@@ -90,6 +95,10 @@ export function MeScreen() {
 
   const stepFont = (d: number) => {
     setPrefs({ fontSize: Math.max(15, Math.min(24, prefs.fontSize + d)) });
+  };
+
+  const stepLineSpacing = (d: number) => {
+    setPrefs({ lineSpacing: clampLineSpacing(prefs.lineSpacing + d * LINE_SPACING_STEP) });
   };
 
   const inDesktopApp = typeof navigator !== 'undefined' && /Electron/i.test(navigator.userAgent || '');
@@ -157,6 +166,24 @@ export function MeScreen() {
     }
   };
 
+  const openOfflineFiles = async () => {
+    setFilesOpen(true);
+    setFilesLoading(true);
+    try {
+      const rows = await Promise.all(
+        shelf.map(async (b) => ({
+          id: b.id,
+          title: b.title,
+          author: b.author || '佚名',
+          bytes: b.id.startsWith('demo:') ? 0 : await getBookContentBytes(b.id),
+        }))
+      );
+      setFileRows(rows);
+    } finally {
+      setFilesLoading(false);
+    }
+  };
+
   const doFullscreen = async () => {
     const r = await enterFullscreen();
     if (!r.ok && r.message) showToast(r.message);
@@ -176,7 +203,7 @@ export function MeScreen() {
               {authUser?.username || '未登录'}
             </Text>
             <Text style={styles.accountSub} numberOfLines={1}>
-              书架、进度与书籍正文按账号同步
+              书架、进度与正文按账号同步
             </Text>
           </View>
           <Pressable
@@ -269,16 +296,18 @@ export function MeScreen() {
           </View>
           <Pressable
             testID="offline-download-button"
-            onPress={() => void doCacheOffline()}
+            onPress={() => void (allOffline ? openOfflineFiles() : doCacheOffline())}
             disabled={offlineBusy || !shelf.length}
             accessibilityRole="button"
-            accessibilityLabel="下载书架全部书籍到本机"
+            accessibilityLabel={allOffline ? '打开本机文件目录' : '下载书架全部书籍到本机'}
             style={({ pressed }) => [
               styles.syncBtn,
               (pressed || offlineBusy || !shelf.length) && { opacity: 0.72 },
             ]}
           >
-            <Text style={styles.syncBtnTxt}>{offlineBusy ? '下载中' : '下载到本机'}</Text>
+            <Text style={styles.syncBtnTxt} numberOfLines={1}>
+              {offlineBusy ? '下载中' : allOffline ? '打开文件目录' : '下载到本机'}
+            </Text>
           </Pressable>
         </View>
         {inWeb && !secureContext ? (
@@ -288,7 +317,7 @@ export function MeScreen() {
         ) : (
           <Text style={styles.inkHint}>
             {inWeb
-              ? '正文存进本机 IndexedDB，页面壳由离线缓存托管；离线语音在阅读器「听书」面板下载。iPhone 建议「分享 → 添加到主屏幕」，离线更稳定。'
+              ? '正文存在本机浏览器存储，断网也能读；离线语音在阅读器「听书」面板下载。iPhone 建议「分享 → 添加到主屏幕」，离线更稳定。'
               : '导入的书已自动存在本机；从云端同步来的书可在这里把正文缓存到本机。'}
           </Text>
         )}
@@ -296,11 +325,12 @@ export function MeScreen() {
     </>
   );
 
+  const showFullscreen = inWeb && !standalone;
   const displaySection = (
     <>
       <SectionLabel desk={desktop} label="显示模式" right={inkOn ? '已开启' : ''} />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
-        <Row icon="pages" title="全局墨水屏" last>
+        <Row icon="pages" title="全局墨水屏" last={!showFullscreen}>
           <Pressable
             onPress={() => {
               const next = !inkOn;
@@ -315,10 +345,28 @@ export function MeScreen() {
             <View style={[styles.switchThumb, inkOn && styles.switchThumbOn]} />
           </Pressable>
         </Row>
+        {showFullscreen ? (
+          <Row
+            icon="fullscreen"
+            title={iosWeb ? '添加到主屏幕全屏' : '浏览器全屏'}
+            value={iosWeb ? 'iPhone 见下方说明' : '隐藏地址栏'}
+            onPress={doFullscreen}
+            last
+          />
+        ) : null}
         <Text style={styles.inkHint}>
-          颗粒纸面 + 灰阶墨色，书架、找书、我的、阅读器与弹窗全部呈现电纸书质感
+          {showFullscreen
+            ? '颗粒纸面 + 灰阶墨色；浏览器全屏可隐藏地址栏'
+            : '颗粒纸面 + 灰阶墨色，整本应用（含弹窗）切到电纸书质感'}
         </Text>
       </GlassPanel>
+      {showFullscreen && iosWeb ? (
+        <View style={[styles.hint, desktop && styles.hintDesk]}>
+          <Text style={styles.hintText}>
+            在 Safari 点底部「分享 → 添加到主屏幕」，之后从桌面图标打开，就能全屏阅读并隐藏浏览器地址栏与输入栏。
+          </Text>
+        </View>
+      ) : null}
     </>
   );
 
@@ -337,51 +385,33 @@ export function MeScreen() {
             </Pressable>
           </View>
         </Row>
-        <Row icon="moon" title="阅读主题" last>
-          <Text style={styles.themeLabel}>{inkOn ? '墨水屏（全局）' : readerThemes[pickerTheme].label}</Text>
-        </Row>
-        <View style={styles.themePickerWrap}>
-          <ThemePicker
-            value={inkOn ? undefined : pickerTheme}
-            onChange={(k) => setPrefs({ theme: k, inkMode: false })}
-          />
-        </View>
-        <Row icon="pages" title="翻页方式" last={inDesktopApp || !inWeb || standalone}>
-          <View style={styles.turns}>
-            {TURN_KEYS.map((t) => {
-              const on = prefs.turn === t.key;
-              return (
-                <Pressable
-                  key={t.key}
-                  style={[styles.turnChip, on && styles.turnChipOn]}
-                  onPress={() => setPrefs({ turn: t.key })}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: on }}
-                  accessibilityLabel={`翻页 ${t.label}`}
-                >
-                  <Text style={[styles.turnText, on && styles.turnTextOn]}>{t.label}</Text>
-                </Pressable>
-              );
-            })}
+        <Row icon="toc" title="行间距">
+          <View style={styles.stepper}>
+            <Pressable style={styles.stepBtn} onPress={() => stepLineSpacing(-1)} accessibilityRole="button" accessibilityLabel="减小行间距">
+              <Icon name="minus" size={16} color={colors.ink} />
+            </Pressable>
+            <PopNumber value={prefs.lineSpacing} style={styles.stepVal}>
+              {prefs.lineSpacing.toFixed(1)}
+            </PopNumber>
+            <Pressable style={styles.stepBtn} onPress={() => stepLineSpacing(1)} accessibilityRole="button" accessibilityLabel="增大行间距">
+              <Icon name="plus" size={16} color={colors.ink} />
+            </Pressable>
           </View>
         </Row>
-        {inWeb && !standalone ? (
-          <Row
-            icon="fullscreen"
-            title={iosWeb ? '添加到主屏幕全屏' : '浏览器全屏'}
-            value={iosWeb ? 'iPhone 见下方说明' : '隐藏地址栏'}
-            onPress={doFullscreen}
-            last
-          />
-        ) : null}
+        <Row
+          icon="moon"
+          title="阅读主题"
+          value={inkOn ? '墨水屏（全局）' : readerThemes[pickerTheme].label}
+          onPress={() => setThemeSheetOpen(true)}
+        />
+        <Row
+          icon="turn"
+          title="翻页方式"
+          value={turnLabel(prefs.turn)}
+          onPress={() => setTurnSheetOpen(true)}
+          last
+        />
       </GlassPanel>
-      {inWeb && iosWeb && !standalone ? (
-        <View style={[styles.hint, desktop && styles.hintDesk]}>
-          <Text style={styles.hintText}>
-            在 Safari 点底部「分享 → 添加到主屏幕」，之后从桌面图标打开，就能全屏阅读并隐藏浏览器地址栏与输入栏。
-          </Text>
-        </View>
-      ) : null}
     </>
   );
 
@@ -389,12 +419,12 @@ export function MeScreen() {
     <>
       <SectionLabel desk={desktop} label="关于" />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
-        <Row title="版本" value="0.8.7" />
-        <Row title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
-        <Row title="书源" value="zlib 内置" last />
+        <Row icon="pages" title="版本" value="0.9.12" />
+        <Row icon="sync" title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
+        <Row icon="plug" title="书源" value="zlib 内置" last />
       </GlassPanel>
       <Text style={[styles.tailHint, desktop && styles.tailHintDesk]}>
-        在一端导入或下载的书、文件夹与阅读进度，会自动同步到同一服务地址；换设备打开同一网址即可接着读。
+        同一账号在任意设备打开同一网址，书架、进度与正文会自动同步。
       </Text>
     </>
   );
@@ -413,12 +443,12 @@ export function MeScreen() {
               <Text style={styles.deskTitle} accessibilityRole="header">
                 我的
               </Text>
-              <Text style={styles.deskSub}>阅读偏好 · 书源</Text>
+              <Text style={styles.deskSub}>阅读偏好 · 离线 · 同步</Text>
             </View>
           </Rise>
         ) : (
           <Rise distance={6} duration={360}>
-            <ScreenHeader title="我的" sub="阅读偏好 · 书源" />
+            <ScreenHeader title="我的" sub="阅读偏好 · 离线 · 同步" />
           </Rise>
         )}
 
@@ -426,26 +456,114 @@ export function MeScreen() {
           <View style={styles.cols}>
             <View style={styles.col}>
               <Rise delay={40}>{accountSection}</Rise>
-              <Rise delay={60}>{syncSection}</Rise>
-              <Rise delay={80}>{offlineSection}</Rise>
-              <Rise delay={100}>{displaySection}</Rise>
-              <Rise delay={160}>{aboutSection}</Rise>
+              <Rise delay={60}>{prefsSection}</Rise>
+              <Rise delay={80}>{displaySection}</Rise>
+              <Rise delay={140}>{aboutSection}</Rise>
             </View>
             <View style={styles.col}>
-              <Rise delay={110}>{prefsSection}</Rise>
+              <Rise delay={100}>{offlineSection}</Rise>
+              <Rise delay={120}>{syncSection}</Rise>
             </View>
           </View>
         ) : (
           <>
             <Rise delay={40}>{accountSection}</Rise>
-            <Rise delay={60}>{syncSection}</Rise>
+            <Rise delay={60}>{prefsSection}</Rise>
             <Rise delay={80}>{offlineSection}</Rise>
             <Rise delay={100}>{displaySection}</Rise>
-            <Rise delay={110}>{prefsSection}</Rise>
+            <Rise delay={120}>{syncSection}</Rise>
             <Rise delay={160}>{aboutSection}</Rise>
           </>
         )}
       </ScrollView>
+
+      {/* 本机离线文件目录：书架书籍已全部缓存本机时，点击按钮查看并打开本机文件 */}
+      <Sheet visible={filesOpen} onClose={() => setFilesOpen(false)}>
+        <View style={styles.filesHead}>
+          <Text style={styles.filesTitle}>本机离线文件</Text>
+          <Text style={styles.filesPath} numberOfLines={2} testID="offline-files-path">
+            {offlineDirHint()}
+          </Text>
+        </View>
+        {filesLoading ? (
+          <Text style={styles.filesEmpty}>正在读取本机文件…</Text>
+        ) : fileRows.length ? (
+          <ScrollView style={styles.filesList} showsVerticalScrollIndicator={false}>
+            {fileRows.map((f) => (
+              <Pressable
+                key={f.id}
+                testID="offline-file-row"
+                onPress={() => {
+                  setFilesOpen(false);
+                  openReader(f.id);
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`打开 ${f.title}`}
+                style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: 'rgba(17,17,19,0.04)' }]}
+              >
+                <View style={styles.fileIcon}>
+                  <Icon name="folder" size={18} color={colors.tint} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.fileTitle} numberOfLines={1}>
+                    {f.title}
+                  </Text>
+                  <Text style={styles.fileSub} numberOfLines={1}>
+                    {f.author} · {f.bytes > 0 ? formatBytes(f.bytes) : '未缓存到本机'}
+                  </Text>
+                </View>
+                <Icon name="chevron" size={14} color={colors.ink3} strokeWidth={2} />
+              </Pressable>
+            ))}
+            <View style={{ height: 12 }} />
+          </ScrollView>
+        ) : (
+          <Text style={styles.filesEmpty}>书架上还没有书籍</Text>
+        )}
+        <Text style={styles.filesHint}>
+          {Platform.OS === 'web'
+            ? 'iPhone 浏览器不开放系统文件目录，离线正文存放在浏览器本地存储（IndexedDB）；把网页「添加到主屏幕」后离线打开更稳定，点书名可直接打开阅读。'
+            : '离线正文存放在本机应用目录 cangjuan-books，点书名可直接打开阅读。'}
+        </Text>
+      </Sheet>
+
+      {/* 阅读主题：常用设置收进底部弹层，我的页保持紧凑 */}
+      <Sheet visible={themeSheetOpen} onClose={() => setThemeSheetOpen(false)}>
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>阅读主题</Text>
+          <Text style={styles.sheetSub}>
+            {inkOn ? '当前已开启全局墨水屏，选择纸面主题会退出墨水屏' : '选一个纸面，立即应用到整本书'}
+          </Text>
+        </View>
+        <View style={styles.sheetBody}>
+          <ThemePicker
+            value={inkOn ? undefined : pickerTheme}
+            onChange={(k) => {
+              setPrefs({ theme: k, inkMode: false });
+              setThemeSheetOpen(false);
+              showToast(`阅读主题：${readerThemes[k].label}`);
+            }}
+          />
+        </View>
+      </Sheet>
+
+      {/* 翻页方式 */}
+      <Sheet visible={turnSheetOpen} onClose={() => setTurnSheetOpen(false)}>
+        <View style={styles.sheetHead}>
+          <Text style={styles.sheetTitle}>翻页方式</Text>
+          <Text style={styles.sheetSub}>左右翻页支持仿真、滑动、覆盖等效果，也可像网页一样上下连续滚动</Text>
+        </View>
+        <View style={styles.sheetBody}>
+          <TurnPicker
+            value={prefs.turn}
+            onChange={(k) => {
+              setPrefs({ turn: k });
+              setTurnSheetOpen(false);
+              showToast(`翻页方式：${turnLabel(k)}`);
+            }}
+          />
+        </View>
+      </Sheet>
     </View>
   );
 }
@@ -547,32 +665,71 @@ const styles = StyleSheet.create({
   },
   secText: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.ink2 },
   secRight: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.tint, fontWeight: '600' },
+  filesHead: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 10 },
+  filesTitle: { fontFamily: fonts.sans, fontSize: 21, lineHeight: 27, fontWeight: '700', color: colors.ink },
+  filesPath: {
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.ink2,
+    marginTop: 4,
+  },
+  filesList: { maxHeight: 380, paddingHorizontal: 12 },
+  fileRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 8,
+    paddingVertical: 10,
+    borderRadius: radius.control,
+    minHeight: 58,
+  },
+  fileIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  fileTitle: { fontFamily: fonts.sans, fontSize: 15.5, lineHeight: 21, fontWeight: '500', color: colors.ink },
+  fileSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.ink2, marginTop: 1, ...tabular },
+  filesEmpty: { paddingHorizontal: 20, paddingVertical: 16, fontFamily: fonts.sans, fontSize: 14, lineHeight: 21, color: colors.ink2 },
+  filesHint: {
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 20,
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 19,
+    color: colors.ink2,
+  },
   panel: { marginHorizontal: 16 },
   accountRow: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
     paddingHorizontal: 16,
-    paddingVertical: 14,
+    paddingVertical: 12,
   },
   accountAvatar: {
-    width: 42,
-    height: 42,
-    borderRadius: 21,
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     backgroundColor: colors.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
   accountAvatarTxt: {
     fontFamily: fonts.sans,
-    fontSize: 17,
-    lineHeight: 22,
+    fontSize: 16,
+    lineHeight: 21,
     fontWeight: '700',
     color: colors.cream,
   },
   accountName: {
     fontFamily: fonts.sans,
-    fontSize: 16.5,
+    fontSize: 17,
     lineHeight: 22,
     fontWeight: '600',
     color: colors.ink,
@@ -585,12 +742,12 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   logoutBtn: {
-    height: 34,
-    paddingHorizontal: 12,
-    borderRadius: radius.pill,
+    height: 32,
+    paddingHorizontal: 11,
+    borderRadius: radius.control,
     borderWidth: 0.75,
     borderColor: colors.hairline,
-    backgroundColor: colors.well,
+    backgroundColor: colors.glass,
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
@@ -622,8 +779,8 @@ const styles = StyleSheet.create({
   syncHeroSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.ink2, marginTop: 2 },
   syncBtn: {
     height: 36,
-    paddingHorizontal: 12,
-    borderRadius: radius.pill,
+    paddingHorizontal: 14,
+    borderRadius: radius.control,
     backgroundColor: colors.ink,
     alignItems: 'center',
     justifyContent: 'center',
@@ -634,12 +791,14 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     marginHorizontal: 16,
-    marginBottom: 8,
-    paddingVertical: 10,
-    borderRadius: radius.tile,
-    backgroundColor: colors.well,
+    marginTop: 2,
+    marginBottom: 2,
+    paddingVertical: 11,
+    borderTopWidth: HAIR,
+    borderBottomWidth: HAIR,
+    borderColor: colors.hairline,
   },
-  syncStat: { flex: 1, alignItems: 'center', gap: 2 },
+  syncStat: { flex: 1, alignItems: 'center', gap: 1 },
   syncStatNum: { fontFamily: fonts.sans, fontSize: 18, lineHeight: 23, fontWeight: '700', color: colors.ink, ...tabular },
   syncStatLab: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 16, color: colors.ink2 },
   syncStatDivider: { width: HAIR, height: 24, backgroundColor: colors.hairline },
@@ -648,10 +807,10 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     gap: 12,
     minHeight: 54,
-    paddingHorizontal: 18,
-    paddingVertical: 12,
+    paddingHorizontal: 16,
+    paddingVertical: 11,
   },
-  iconCol: { width: 30, alignItems: 'flex-start' },
+  iconCol: { width: 26, alignItems: 'flex-start' },
   rowTitle: { fontFamily: fonts.sans, fontSize: 16.5, lineHeight: 23, fontWeight: '500', color: colors.ink },
   rowValue: {
     flex: 1,
@@ -665,13 +824,12 @@ const styles = StyleSheet.create({
   rowRight: { flex: 1, alignItems: 'flex-end' },
   sep: {
     position: 'absolute',
-    left: 60,
+    left: 54,
     right: 0,
     bottom: 0,
     height: HAIR,
     backgroundColor: colors.hairline,
   },
-  themeLabel: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, color: colors.ink2, fontWeight: '500' },
   switchTrack: {
     width: 48,
     height: 28,
@@ -699,16 +857,14 @@ const styles = StyleSheet.create({
     fontSize: 12.5,
     lineHeight: 18,
     color: colors.ink2,
-    paddingHorizontal: 18,
-    paddingBottom: 14,
-    marginTop: -6,
+    paddingHorizontal: 16,
+    paddingBottom: 12,
+    marginTop: -2,
   },
-  themePickerWrap: {
-    paddingHorizontal: 14,
-    paddingTop: 2,
-    paddingBottom: 14,
-    backgroundColor: colors.glass,
-  },
+  sheetHead: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12 },
+  sheetTitle: { fontFamily: fonts.sans, fontSize: 21, lineHeight: 27, fontWeight: '700', color: colors.ink },
+  sheetSub: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.ink2, marginTop: 4 },
+  sheetBody: { paddingHorizontal: 20, paddingBottom: 8 },
   stepper: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   stepBtn: {
     width: 32,
@@ -719,18 +875,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   stepVal: { width: 40, textAlign: 'center', fontFamily: fonts.sans, fontSize: 17, lineHeight: 23, color: colors.ink, ...tabular },
-  turns: { flexDirection: 'row', alignItems: 'center', gap: 4 },
-  turnChip: {
-    height: 32,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    backgroundColor: colors.well,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  turnChipOn: { backgroundColor: colors.ink },
-  turnText: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, fontWeight: '500', color: colors.ink2 },
-  turnTextOn: { color: '#FFFFFF', fontWeight: '600' },
   hint: { paddingHorizontal: 24, marginTop: 10, gap: 8 },
   hintText: { fontFamily: fonts.sans, fontSize: 13.5, lineHeight: 20, color: colors.ink2 },
   tailHint: {

@@ -1,9 +1,19 @@
 import JSZip from 'jszip';
 import type { Chapter } from '../types';
+import { parseFb2 } from './parseFb2';
+import { parseRtf } from './parseRtf';
+import { parseMobi } from './parseMobi';
+import { parsePdf } from './parsePdf';
+import { parseDjvu, type ParseContext } from './parseDjvu';
+
+export type BookFormat = 'EPUB' | 'TXT' | 'PDF' | 'MOBI' | 'AZW3' | 'FB2' | 'DJVU' | 'RTF';
 
 /**
- * 本地书籍解析：EPUB（zip + OPF + XHTML）与 TXT（UTF-8 / GBK 自动判断）。
- * 只用纯 JS，Web / iOS / Android 共用；不处理 DRM 加密的 EPUB。
+ * 本地书籍解析：
+ * - EPUB（zip + OPF + XHTML）、TXT（UTF-8 / GBK 自动判断）
+ * - PDF（文字层提取）、MOBI / AZW3（KF8）、FB2、RTF
+ * - DJVU（经桥接服务 djvu-rs 提取文字层）
+ * 全部由各端共用；不处理带 DRM 的电子书；扫描版 PDF/DJVU 不含文字层会明确提示。
  */
 
 export type ParsedBook = {
@@ -407,18 +417,153 @@ export async function parseEpub(bytes: Uint8Array): Promise<ParsedBook> {
 /* 入口                                                                */
 /* ------------------------------------------------------------------ */
 
-export async function parseBookFile(name: string, bytes: Uint8Array): Promise<{ kind: 'EPUB' | 'TXT'; parsed: ParsedBook }> {
-  const ext = (name.split('.').pop() || '').toLowerCase();
-  if (ext === 'epub') {
+function looksLikeZip(bytes: Uint8Array): boolean {
+  return (
+    bytes.length >= 4 &&
+    bytes[0] === 0x50 &&
+    bytes[1] === 0x4b &&
+    ((bytes[2] === 0x03 && bytes[3] === 0x04) ||
+      (bytes[2] === 0x05 && bytes[3] === 0x06) ||
+      (bytes[2] === 0x07 && bytes[3] === 0x08))
+  );
+}
+
+/** 文件被改名或丢了扩展名时，按内容判断是不是可读文本（TXT / 无扩展名文本） */
+function looksLikeText(bytes: Uint8Array): boolean {
+  const sample = bytes.subarray(0, Math.min(bytes.length, 8192));
+  if (!sample.length) return false;
+  // 带 BOM 的 UTF-16 文本
+  if ((sample[0] === 0xff && sample[1] === 0xfe) || (sample[0] === 0xfe && sample[1] === 0xff)) return true;
+  let nul = 0;
+  let weird = 0;
+  for (let i = 0; i < sample.length; i++) {
+    const b = sample[i];
+    if (b === 0) nul++;
+    else if (b < 9 || (b > 13 && b < 32)) weird++;
+  }
+  if (nul > sample.length * 0.01) return false;
+  if (weird > sample.length * 0.05) return false;
+  const text = decodeText(sample);
+  let bad = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 0xfffd) bad++;
+  return bad <= text.length * 0.05;
+}
+
+function isPalmMobi(bytes: Uint8Array): boolean {
+  if (bytes.length < 78) return false;
+  let t = '';
+  for (let i = 60; i < 68; i++) t += String.fromCharCode(bytes[i]);
+  return t === 'BOOKMOBI';
+}
+
+function startsWithAscii(bytes: Uint8Array, s: string): boolean {
+  if (bytes.length < s.length) return false;
+  for (let i = 0; i < s.length; i++) if (bytes[i] !== s.charCodeAt(i)) return false;
+  return true;
+}
+
+function looksLikeFb2(bytes: Uint8Array): boolean {
+  const head = decodeText(bytes.subarray(0, Math.min(bytes.length, 4096)));
+  return /<FictionBook\b/i.test(head);
+}
+
+function looksLikeRtf(bytes: Uint8Array): boolean {
+  let i = 0;
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) i = 3;
+  while (i < bytes.length && (bytes[i] === 32 || bytes[i] === 9 || bytes[i] === 10 || bytes[i] === 13)) i++;
+  return startsWithAscii(bytes.subarray(i), '{\\rtf');
+}
+
+function looksLikePdf(bytes: Uint8Array): boolean {
+  const head = decodeText(bytes.subarray(0, Math.min(bytes.length, 1024)));
+  return /%PDF-/.test(head);
+}
+
+function looksLikeDjvu(bytes: Uint8Array): boolean {
+  return startsWithAscii(bytes, 'AT&TFORM');
+}
+
+export async function parseBookFile(
+  name: string,
+  bytes: Uint8Array,
+  ctx?: ParseContext
+): Promise<{ kind: BookFormat; parsed: ParsedBook }> {
+  const dot = name.lastIndexOf('.');
+  const ext = dot >= 0 ? name.slice(dot + 1).trim().toLowerCase() : '';
+  const base = name.replace(/\.[^.]+$/, '') || '未命名';
+  let kind: BookFormat | null = null;
+
+  if (ext === 'epub') kind = 'EPUB';
+  else if (ext === 'txt') kind = 'TXT';
+  else if (ext === 'pdf') kind = 'PDF';
+  else if (ext === 'mobi' || ext === 'prc') kind = 'MOBI';
+  else if (ext === 'azw3' || ext === 'azw') kind = 'AZW3';
+  else if (ext === 'fb2') kind = 'FB2';
+  else if (ext === 'djvu' || ext === 'djv') kind = 'DJVU';
+  else if (ext === 'rtf') kind = 'RTF';
+  else if (looksLikePdf(bytes)) kind = 'PDF';
+  else if (looksLikeZip(bytes)) kind = 'EPUB';
+  else if (looksLikeDjvu(bytes)) kind = 'DJVU';
+  else if (isPalmMobi(bytes)) kind = 'MOBI';
+  else if (looksLikeRtf(bytes)) kind = 'RTF';
+  else if (looksLikeFb2(bytes)) kind = 'FB2';
+  else if (looksLikeText(bytes)) kind = 'TXT';
+
+  // 扩展名与内容明显不符时按内容兜底（例如浏览器下载把 PDF 存成 .txt / 无扩展名）
+  if (kind === 'PDF' && !looksLikePdf(bytes)) kind = null;
+  if (kind === 'EPUB' && !looksLikeZip(bytes)) kind = null;
+  if (kind === 'DJVU' && !looksLikeDjvu(bytes)) kind = null;
+  if (kind === 'MOBI' || kind === 'AZW3') {
+    if (!isPalmMobi(bytes)) kind = null;
+  }
+  if (kind === 'FB2' && !looksLikeFb2(bytes)) kind = null;
+  if (kind === 'RTF' && !looksLikeRtf(bytes)) {
+    kind = looksLikeText(bytes) ? 'TXT' : null;
+  }
+  if (!kind) {
+    if (looksLikePdf(bytes)) kind = 'PDF';
+    else if (looksLikeZip(bytes)) kind = 'EPUB';
+    else if (looksLikeDjvu(bytes)) kind = 'DJVU';
+    else if (isPalmMobi(bytes)) kind = 'MOBI';
+    else if (looksLikeRtf(bytes)) kind = 'RTF';
+    else if (looksLikeFb2(bytes)) kind = 'FB2';
+    else if (looksLikeText(bytes)) kind = 'TXT';
+  }
+
+  if (kind === 'EPUB') {
     const parsed = await parseEpub(bytes);
     if (!parsed.author) parsed.author = '佚名';
     return { kind: 'EPUB', parsed };
   }
-  if (ext === 'txt') {
-    const base = name.replace(/\.[^.]+$/, '') || '未命名';
+  if (kind === 'TXT') {
     const parsed = parseTxt(bytes, base);
     if (!parsed.author) parsed.author = '佚名';
     return { kind: 'TXT', parsed };
   }
-  throw new Error('只支持 EPUB 和 TXT 两种格式');
+  if (kind === 'PDF') {
+    const parsed = await parsePdf(bytes, base);
+    if (!parsed.author) parsed.author = '佚名';
+    return { kind: 'PDF', parsed };
+  }
+  if (kind === 'MOBI' || kind === 'AZW3') {
+    const parsed = await parseMobi(bytes, kind, base);
+    if (!parsed.author) parsed.author = '佚名';
+    return { kind, parsed };
+  }
+  if (kind === 'FB2') {
+    const parsed = parseFb2(bytes, base);
+    if (!parsed.author) parsed.author = '佚名';
+    return { kind: 'FB2', parsed };
+  }
+  if (kind === 'RTF') {
+    const parsed = parseRtf(bytes, base);
+    if (!parsed.author) parsed.author = '佚名';
+    return { kind: 'RTF', parsed };
+  }
+  if (kind === 'DJVU') {
+    const parsed = await parseDjvu(bytes, name, ctx);
+    if (!parsed.author) parsed.author = '佚名';
+    return { kind: 'DJVU', parsed };
+  }
+  throw new Error('不支持的文件格式（支持 EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF）');
 }

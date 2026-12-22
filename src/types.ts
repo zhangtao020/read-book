@@ -24,12 +24,20 @@ export type Book = {
   progressAt?: number;
 };
 
+/** 文件夹密码锁：只保存加盐哈希，不保存明文密码 */
+export type FolderLock = {
+  salt: string;
+  hash: string;
+};
+
 /** 书架文件夹：只保存书籍 id 引用，书籍本体仍在书架上 */
 export type Folder = {
   id: string;
   name: string;
   bookIds: string[];
   createdAt: number;
+  /** 设置后打开文件夹需先输入密码 */
+  lock?: FolderLock;
 };
 
 export type SyncStatus = 'idle' | 'syncing' | 'synced' | 'offline' | 'error';
@@ -45,11 +53,13 @@ export type TabKey = 'shelf' | 'search' | 'me';
 /** 阅读主题：原纸 / 米黄 / 护眼豆沙绿 / 夜间（墨水屏为独立全局模式） */
 export type ReaderThemeKey = 'paper' | 'sepia' | 'eye' | 'ink' | 'night';
 
-/** 翻页方式：滑动 / 覆盖 / 淡入 / 无动画 */
-export type TurnMode = 'slide' | 'cover' | 'fade' | 'none';
+/** 翻页方式：滑动 / 覆盖 / 淡入 / 无动画 / 上下滚动 */
+export type TurnMode = 'slide' | 'curl' | 'cover' | 'fade' | 'none' | 'scroll';
 
 export type ReaderPrefs = {
   fontSize: number;
+  /** 行间距倍数：行高 = 字号 × lineSpacing（1.4–2.8，默认 2.0） */
+  lineSpacing: number;
   /** 阅读主题（原纸 / 米黄 / 护眼绿 / 夜间；旧数据 ink 会迁移到 inkMode） */
   theme: ReaderThemeKey;
   /** 全局墨水屏模式：整个应用切换为颗粒纸面 + 灰阶墨色 */

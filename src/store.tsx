@@ -12,11 +12,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DEMO_BOOKS, DEMO_RESULTS } from './data/demo';
 import { defaultBridgeBase, health, profile } from './api/bridge';
 import { pullSync, pushSync, uploadBookContent, fetchBookContent, bookContentExists } from './api/sync';
-import { prepareZlibBookDownload, triggerWebFileDownload } from './books/download';
+import { prepareZlibBookDownload, triggerWebFileDownload, webSavePlatform, type DownloadProgress } from './books/download';
 import { loginAccount, registerAccount, logoutAccount, type AuthResult, type AuthUser } from './api/auth';
 import { cacheBookOffline, importBookFile, pickBookFiles } from './books/importer';
 import { hasBookContent, loadBookContent, saveBookContent } from './books/storage';
 import { DEFAULT_VOICE, normalizeRate, normalizeVoice } from './audio/voices';
+import { clampLineSpacing, LINE_SPACING_DEFAULT } from './reader/prefs';
+import { createFolderLock, normalizeFolderLock } from './folderLock';
 import type { Book, BridgeState, Chapter, Folder, ReaderPrefs, SyncStatus, TabKey } from './types';
 
 const STORAGE_KEY = 'cangjuan.rn.v1';
@@ -50,6 +52,7 @@ type DataPersisted = {
 
 const DEFAULT_PREFS: ReaderPrefs = {
   fontSize: 18,
+  lineSpacing: LINE_SPACING_DEFAULT,
   theme: 'paper',
   inkMode: false,
   turn: 'slide',
@@ -63,9 +66,10 @@ function normalizePrefs(raw: Partial<ReaderPrefs> | null | undefined): ReaderPre
   const legacyInk = rawTheme === 'ink';
   return {
     fontSize: Math.min(24, Math.max(15, Number(p.fontSize) || 18)),
+    lineSpacing: clampLineSpacing(Number(p.lineSpacing) || LINE_SPACING_DEFAULT),
     theme: legacyInk ? 'paper' : rawTheme,
     inkMode: typeof p.inkMode === 'boolean' ? p.inkMode : legacyInk,
-    turn: ['slide', 'cover', 'fade', 'none'].includes(String(p.turn)) ? p.turn! : 'slide',
+    turn: ['slide', 'curl', 'cover', 'fade', 'none', 'scroll'].includes(String(p.turn)) ? p.turn! : 'slide',
     voice: normalizeVoice(p.voice),
     ttsRate: normalizeRate(p.ttsRate),
   };
@@ -98,7 +102,9 @@ type StoreValue = {
   inShelf: (id: string) => boolean;
   updateProgress: (id: string, progress: number, at?: string) => void;
   folders: Folder[];
-  createFolder: (name: string) => string | null;
+  createFolder: (name: string, password?: string) => string | null;
+  setFolderPassword: (id: string, password: string) => boolean;
+  removeFolderPassword: (id: string) => void;
   deleteFolder: (id: string) => void;
   addBooksToFolder: (folderId: string, bookIds: string[]) => void;
   removeBookFromFolder: (folderId: string, bookId: string) => void;
@@ -116,6 +122,8 @@ type StoreValue = {
   importing: boolean;
   importLocalBooks: () => Promise<void>;
   cacheShelfOffline: () => Promise<{ total: number; downloaded: number; failed: number; error?: string }>;
+  /** 各书籍正在进行的下载进度（阶段 + 字节百分比） */
+  downloadProgress: Record<string, DownloadProgress>;
   downloadShelfBook: (book: Book) => Promise<{
     ok: boolean;
     error?: string;
@@ -126,6 +134,9 @@ type StoreValue = {
     cloudPending?: boolean;
     name?: string;
     file?: string;
+    /** 原始文件字节，下载完成后可用于保存到设备 / iOS 系统分享 */
+    bytes?: Uint8Array;
+    mime?: string;
   }>;
   getBook: (id: string) => Book | null;
   toast: { msg: string; key: number } | null;
@@ -146,11 +157,13 @@ function sanitizeFolders(input: unknown): Folder[] {
     if (!raw || typeof raw !== 'object') continue;
     const f = raw as Partial<Folder>;
     if (typeof f.id !== 'string' || typeof f.name !== 'string') continue;
+    const lock = normalizeFolderLock(f.lock);
     out.push({
       id: f.id,
       name: f.name.slice(0, 30),
       bookIds: Array.isArray(f.bookIds) ? f.bookIds.filter((x): x is string => typeof x === 'string') : [],
       createdAt: Number(f.createdAt) || Date.now(),
+      ...(lock ? { lock } : {}),
     });
   }
   return out;
@@ -229,6 +242,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<{ msg: string; key: number } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingUploads, setPendingUploads] = useState<string[]>([]);
+  const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
 
   const baseRef = useRef(bridge.base);
   baseRef.current = bridge.base;
@@ -831,68 +845,119 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
    * - zlib 书籍：走桥接下载、解析正文、写入本机并更新书架 + 同步云端；
    * - local 书籍（换设备尚未缓存正文）：从云端按账号拉取正文写入本机。
    */
+  const setBookDownloadProgress = useCallback((id: string, next: DownloadProgress | null) => {
+    setDownloadProgress((prev) => {
+      if (!next) {
+        if (!(id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      }
+      const cur = prev[id];
+      if (
+        cur &&
+        cur.stage === next.stage &&
+        cur.loaded === next.loaded &&
+        cur.total === next.total &&
+        cur.percent === next.percent &&
+        cur.label === next.label
+      ) {
+        return prev;
+      }
+      return { ...prev, [id]: next };
+    });
+  }, []);
+
+  /**
+   * 从书架 / 详情下载单本书到本机：
+   * - zlib 书籍：走桥接下载、解析正文、写入本机并更新书架 + 同步云端；
+   * - local 书籍（换设备尚未缓存正文）：从云端按账号拉取正文写入本机。
+   * 过程中通过 downloadProgress 暴露阶段与字节进度，供按钮 / 进度条展示。
+   */
   const downloadShelfBook = useCallback(
     async (book: Book) => {
-      if (book.id.startsWith('demo:')) {
-        return { ok: false, error: '内置样书已下线，请连接书源搜索真实书籍' };
-      }
-      const base = baseRef.current.trim().replace(/\/+$/, '');
-      if (book.id.startsWith('local:') || book.source === 'local') {
-        if (!base) return { ok: false, error: '当前未连接书源，无法下载正文' };
-        const remote = await fetchBookContent(base, book.id, authTokenRef.current || undefined);
-        if (!remote || !remote.length) {
-          return { ok: false, error: '云端暂无这本书的正文（先在导入它的设备打开一次再试）' };
+      const report = (p: DownloadProgress | null) => setBookDownloadProgress(book.id, p);
+      try {
+        if (book.id.startsWith('demo:')) {
+          return { ok: false, error: '内置样书已下线，请连接书源搜索真实书籍' };
         }
-        try {
-          await saveBookContent(book.id, remote);
-        } catch (e) {
-          return { ok: false, error: e instanceof Error ? e.message : '本机存储写入失败' };
+        const base = baseRef.current.trim().replace(/\/+$/, '');
+        if (book.id.startsWith('local:') || book.source === 'local') {
+          if (!base) return { ok: false, error: '当前未连接书源，无法下载正文' };
+          report({ stage: 'request', label: '正在从云端读取正文…', percent: 6 });
+          const remote = await fetchBookContent(base, book.id, authTokenRef.current || undefined);
+          if (!remote || !remote.length) {
+            return { ok: false, error: '云端暂无这本书的正文（先在导入它的设备打开一次再试）' };
+          }
+          report({ stage: 'saving' });
+          try {
+            await saveBookContent(book.id, remote);
+          } catch (e) {
+            return { ok: false, error: e instanceof Error ? e.message : '本机存储写入失败' };
+          }
+          if (shelfRef.current.some((b) => b.id === book.id && b.source !== 'local')) {
+            const next = shelfRef.current.map((b) => (b.id === book.id ? { ...b, source: 'local' as const } : b));
+            shelfRef.current = next;
+            setShelf(next);
+            markDirty();
+          }
+          return { ok: true, chapters: remote, readable: true, cloudOk: true, name: book.title };
         }
-        if (shelfRef.current.some((b) => b.id === book.id && b.source !== 'local')) {
-          const next = shelfRef.current.map((b) => (b.id === book.id ? { ...b, source: 'local' as const } : b));
-          shelfRef.current = next;
-          setShelf(next);
-          markDirty();
+        if (!bridge.ok) return { ok: false, error: '书源未连接，请稍后重试或重新连接书源' };
+        report({ stage: 'request' });
+        const prepared = await prepareZlibBookDownload(book, base, (p) => report(p), authTokenRef.current || undefined);
+        if (!prepared.ok || !prepared.book) return { ok: false, error: prepared.error || '下载失败' };
+        report({ stage: 'saving' });
+        // iOS 浏览器会拦截/悄悄放到下载项，改为在完成面板里由用户点「保存到“文件”」走系统分享面板，避免双份文件
+        if (webSavePlatform() !== 'ios') {
+          triggerWebFileDownload(base, prepared.file, prepared.name || book.title);
         }
-        return { ok: true, chapters: remote, readable: true, cloudOk: true, name: book.title };
-      }
-      if (!bridge.ok) return { ok: false, error: '书源未连接，请稍后重试或重新连接书源' };
-      const prepared = await prepareZlibBookDownload(book, base);
-      if (!prepared.ok || !prepared.book) return { ok: false, error: prepared.error || '下载失败' };
-      triggerWebFileDownload(base, prepared.file, prepared.name || book.title);
-      if (prepared.chapters && prepared.chapters.length) {
-        const added = await addDownloadedBook(prepared.book, prepared.chapters);
-        if (!added.ok) return { ok: false, error: added.error || '正文保存失败' };
+        if (prepared.chapters && prepared.chapters.length) {
+          const added = await addDownloadedBook(prepared.book, prepared.chapters);
+          if (!added.ok) return { ok: false, error: added.error || '正文保存失败' };
+          return {
+            ok: true,
+            chapters: prepared.chapters,
+            readable: true,
+            cloudPending: true,
+            name: prepared.name,
+            file: prepared.file,
+            bytes: prepared.bytes,
+            mime: prepared.mime,
+          };
+        }
+        // 下载成功但格式暂不能解析正文：仍保留在书架，供用户看到已下载文件
+        const existing = shelfRef.current.find((b) => b.id === book.id);
+        const next = existing
+          ? shelfRef.current.map((b) =>
+              b.id === book.id
+                ? {
+                    ...b,
+                    ...prepared.book,
+                    progress: b.progress ?? 0,
+                    at: b.at ?? '',
+                    progressAt: b.progressAt ?? 0,
+                  }
+                : b
+            )
+          : [prepared.book, ...shelfRef.current];
+        shelfRef.current = next;
+        setShelf(next);
+        markDirty();
         return {
           ok: true,
-          chapters: prepared.chapters,
-          readable: true,
-          cloudPending: true,
+          readable: false,
           name: prepared.name,
           file: prepared.file,
+          cloudOk: true,
+          bytes: prepared.bytes,
+          mime: prepared.mime,
         };
+      } finally {
+        report(null);
       }
-      // 下载成功但格式暂不能解析正文：仍保留在书架，供用户看到已下载文件
-      const existing = shelfRef.current.find((b) => b.id === book.id);
-      const next = existing
-        ? shelfRef.current.map((b) =>
-            b.id === book.id
-              ? {
-                  ...b,
-                  ...prepared.book,
-                  progress: b.progress ?? 0,
-                  at: b.at ?? '',
-                  progressAt: b.progressAt ?? 0,
-                }
-              : b
-          )
-        : [prepared.book, ...shelfRef.current];
-      shelfRef.current = next;
-      setShelf(next);
-      markDirty();
-      return { ok: true, readable: false, name: prepared.name, file: prepared.file, cloudOk: true };
     },
-    [addDownloadedBook, markDirty, bridge.ok]
+    [addDownloadedBook, markDirty, bridge.ok, setBookDownloadProgress]
   );
 
   const updateProgress = useCallback(
@@ -917,16 +982,56 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   /* ---------- 文件夹 ---------- */
   const createFolder = useCallback(
-    (name: string) => {
+    (name: string, password?: string) => {
       const clean = name.trim().slice(0, 30);
       if (!clean) return null;
       const id = `folder:${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-      const folder: Folder = { id, name: clean, bookIds: [], createdAt: Date.now() };
+      const folder: Folder = {
+        id,
+        name: clean,
+        bookIds: [],
+        createdAt: Date.now(),
+        ...(password ? { lock: createFolderLock(password) } : {}),
+      };
       const next = [...foldersRef.current, folder];
       foldersRef.current = next;
       setFolders(next);
       markDirty();
       return id;
+    },
+    [markDirty]
+  );
+
+  const setFolderPassword = useCallback(
+    (id: string, password: string) => {
+      if (!password) return false;
+      let found = false;
+      const lock = createFolderLock(password);
+      const next = foldersRef.current.map((f) => {
+        if (f.id !== id) return f;
+        found = true;
+        return { ...f, lock };
+      });
+      if (!found) return false;
+      foldersRef.current = next;
+      setFolders(next);
+      markDirty();
+      return true;
+    },
+    [markDirty]
+  );
+
+  const removeFolderPassword = useCallback(
+    (id: string) => {
+      const next = foldersRef.current.map((f) => {
+        if (f.id !== id || !f.lock) return f;
+        const copy = { ...f };
+        delete copy.lock;
+        return copy;
+      });
+      foldersRef.current = next;
+      setFolders(next);
+      markDirty();
     },
     [markDirty]
   );
@@ -988,7 +1093,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const closeReader = useCallback(() => setReaderId(null), []);
 
-  /* ---------- 导入本地书籍（EPUB / TXT） ---------- */
+  /* ---------- 导入本地书籍（EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF） ---------- */
   const importingRef = useRef(false);
   const importLocalBooks = useCallback(async () => {
     if (importingRef.current) return;
@@ -1001,7 +1106,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       const failed: string[] = [];
       for (const f of files) {
         try {
-          added.push(await importBookFile(f));
+          added.push(await importBookFile(f, { bridgeBase: baseRef.current, authToken: authTokenRef.current || undefined }));
         } catch (e) {
           failed.push(`${f.name}：${e instanceof Error ? e.message : '解析失败'}`);
         }
@@ -1089,6 +1194,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateProgress,
       folders,
       createFolder,
+      setFolderPassword,
+      removeFolderPassword,
       deleteFolder,
       addBooksToFolder,
       removeBookFromFolder,
@@ -1106,6 +1213,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      downloadProgress,
       downloadShelfBook,
       getBook,
       toast,
@@ -1128,6 +1236,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       updateProgress,
       folders,
       createFolder,
+      setFolderPassword,
+      removeFolderPassword,
       deleteFolder,
       addBooksToFolder,
       removeBookFromFolder,
@@ -1145,6 +1255,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      downloadProgress,
       downloadShelfBook,
       getBook,
       toast,

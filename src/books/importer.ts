@@ -6,10 +6,11 @@ import { chaptersFor } from '../data/demo';
 import { coverPalettes } from '../theme';
 import type { Book, Chapter } from '../types';
 import { parseBookFile } from './parse';
+import type { ParseContext } from './parseDjvu';
 import { loadBookContent, saveBookContent } from './storage';
 
 /**
- * 本地书籍导入：选文件 → 解析 EPUB / TXT → 正文存本机 → 生成书架条目。
+ * 本地书籍导入：选文件 → 解析 EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF → 正文存本机 → 生成书架条目。
  */
 
 export type PickedFile = { name: string; uri: string; size?: number; file?: File };
@@ -51,14 +52,11 @@ async function readBytes(asset: PickedFile): Promise<Uint8Array> {
 }
 
 /** 解析单个文件并落盘正文，返回可直接放进书架的 Book */
-export async function importBookFile(asset: PickedFile): Promise<Book> {
-  const extension = (asset.name.split('.').pop() || '').toUpperCase();
-  if (extension !== 'EPUB' && extension !== 'TXT') {
-    throw new Error('只支持 EPUB 和 TXT');
-  }
+export async function importBookFile(asset: PickedFile, ctx?: ParseContext): Promise<Book> {
   const bytes = await readBytes(asset);
   if (!bytes.length) throw new Error('文件是空的');
-  const { kind, parsed } = await parseBookFile(asset.name, bytes);
+  // 不只看扩展名：浏览器下载、网盘转存可能丢失扩展名，parseBookFile 会按内容识别格式
+  const { kind, parsed } = await parseBookFile(asset.name, bytes, ctx);
 
   const id = `local:${hashStr(`${asset.name}:${bytes.length}`).toString(36)}`;
   await saveBookContent(id, parsed.chapters);

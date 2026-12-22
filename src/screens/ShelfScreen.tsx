@@ -26,7 +26,8 @@ import { useShiftyNumber } from '../anim/useShiftyNumber';
 import { useStore } from '../store';
 import { hasBookContent } from '../books/storage';
 import { enterFullscreen, isFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
-import type { Book } from '../types';
+import { folderPasswordValid, verifyFolderPassword } from '../folderLock';
+import type { Book, Folder } from '../types';
 
 /**
  * 书架（纸面 · 编辑式）：
@@ -42,6 +43,8 @@ export function ShelfScreen() {
     importing,
     importLocalBooks,
     createFolder,
+    setFolderPassword,
+    removeFolderPassword,
     deleteFolder,
     addBooksToFolder,
     removeBookFromFolder,
@@ -54,9 +57,18 @@ export function ShelfScreen() {
   const desktop = useIsDesktop();
   const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, 1120) : Math.min(width, MAX_WIDTH);
 
-  const reading = shelf.filter((b) => (b.progress ?? 0) > 0 && (b.progress ?? 0) < 100);
+  /** 仅出现在已加锁文件夹里的书不参与「继续阅读」，避免绕过文件夹密码直接打开 */
+  const unlockedBookIds = new Set(folders.filter((f) => !f.lock).flatMap((f) => f.bookIds));
+  const lockedBookIds = new Set(
+    folders
+      .filter((f) => f.lock)
+      .flatMap((f) => f.bookIds)
+      .filter((id) => !unlockedBookIds.has(id))
+  );
+  const openShelf = shelf.filter((b) => !lockedBookIds.has(b.id));
+  const reading = openShelf.filter((b) => (b.progress ?? 0) > 0 && (b.progress ?? 0) < 100);
   const done = shelf.filter((b) => (b.progress ?? 0) >= 100).length;
-  const current: Book | undefined = reading[0] || shelf[0];
+  const current: Book | undefined = reading[0] || openShelf[0];
   const pct = current ? Math.max(0, Math.min(100, current.progress ?? 0)) : 0;
   const started = pct > 0;
 
@@ -106,6 +118,13 @@ export function ShelfScreen() {
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [folderName, setFolderName] = useState('');
+  const [newFolderLock, setNewFolderLock] = useState(false);
+  const [newFolderPwd, setNewFolderPwd] = useState('');
+  const [newFolderPwd2, setNewFolderPwd2] = useState('');
+  /* 打开已加锁文件夹前的密码弹窗 */
+  const [unlockTarget, setUnlockTarget] = useState<Folder | null>(null);
+  const [unlockPwd, setUnlockPwd] = useState('');
+  const [unlockErr, setUnlockErr] = useState('');
   const activeFolder = folders.find((f) => f.id === activeFolderId) || null;
   /** 已经收进任意文件夹的书籍 id：书架下方「全部书籍」只展示未归档的 */
   const filedIds = new Set(folders.flatMap((f) => f.bookIds));
@@ -139,17 +158,70 @@ export function ShelfScreen() {
     if (!res.ok && res.message) showToast(res.message);
   };
 
+  const resetNewFolderForm = () => {
+    setFolderName('');
+    setNewFolderLock(false);
+    setNewFolderPwd('');
+    setNewFolderPwd2('');
+  };
+
+  const closeNewFolder = () => {
+    setNewFolderOpen(false);
+    resetNewFolderForm();
+  };
+
   const submitNewFolder = () => {
     const name = folderName.trim();
     if (!name) return;
-    const id = createFolder(name);
+    if (newFolderLock) {
+      if (!folderPasswordValid(newFolderPwd)) {
+        showToast('密码长度需为 4–32 位');
+        return;
+      }
+      if (newFolderPwd !== newFolderPwd2) {
+        showToast('两次输入的密码不一致');
+        return;
+      }
+    }
+    const id = createFolder(name, newFolderLock ? newFolderPwd : undefined);
     if (!id) {
       showToast('文件夹名称不能为空');
       return;
     }
-    setFolderName('');
-    setNewFolderOpen(false);
-    showToast(`已创建文件夹「${name}」`);
+    const locked = newFolderLock;
+    closeNewFolder();
+    showToast(locked ? `已创建加锁文件夹「${name}」` : `已创建文件夹「${name}」`);
+  };
+
+  const openFolder = (folder: Folder) => {
+    if (!folder.lock) {
+      setActiveFolderId(folder.id);
+      return;
+    }
+    setUnlockTarget(folder);
+    setUnlockPwd('');
+    setUnlockErr('');
+  };
+
+  const closeUnlock = () => {
+    setUnlockTarget(null);
+    setUnlockPwd('');
+    setUnlockErr('');
+  };
+
+  const submitUnlock = () => {
+    if (!unlockTarget) return;
+    if (!unlockPwd) {
+      setUnlockErr('请输入密码');
+      return;
+    }
+    if (!verifyFolderPassword(unlockTarget.lock, unlockPwd)) {
+      setUnlockErr('密码不正确，请重试');
+      return;
+    }
+    const id = unlockTarget.id;
+    closeUnlock();
+    setActiveFolderId(id);
   };
 
   const heroBlock = current ? (
@@ -165,7 +237,7 @@ export function ShelfScreen() {
           <GlassPanel r={radius.panel} style={[styles.heroCard, desktop && styles.heroCardDesk]}>
             <View style={styles.heroRow}>
               <View style={{ width: desktop ? 108 : 76 }}>
-                <Cover book={current} size="md" />
+                <Cover book={current} size="md" width={desktop ? 108 : 76} />
               </View>
               <View style={{ flex: 1, minWidth: 0 }}>
                 <Text style={styles.eyebrow}>{started ? '继续阅读' : '从这本开始'}</Text>
@@ -314,7 +386,7 @@ export function ShelfScreen() {
             </Text>
             <Pressable
               onPress={() => {
-                setFolderName('');
+                resetNewFolderForm();
                 setNewFolderOpen(true);
               }}
               style={({ pressed }) => [styles.newFolderBtn, pressed && { opacity: 0.7 }]}
@@ -339,18 +411,26 @@ export function ShelfScreen() {
               {folders.map((f) => (
                 <Pressable
                   key={f.id}
-                  onPress={() => setActiveFolderId(f.id)}
+                  testID={`folder-card-${f.id}`}
+                  onPress={() => openFolder(f)}
                   style={({ pressed }) => [styles.folderCard, pressed && { opacity: 0.78, transform: [{ scale: 0.98 }] }]}
                   accessibilityRole="button"
-                  accessibilityLabel={`文件夹 ${f.name}，${f.bookIds.length} 本`}
+                  accessibilityLabel={
+                    f.lock ? `文件夹 ${f.name}，已加锁` : `文件夹 ${f.name}，${f.bookIds.length} 本`
+                  }
                 >
                   <View style={styles.folderCardIcon}>
                     <Icon name="folder" size={22} color={colors.tint} />
+                    {f.lock ? (
+                      <View style={styles.folderLockBadge}>
+                        <Icon name="lock" size={10} color={colors.cream} strokeWidth={2} />
+                      </View>
+                    ) : null}
                   </View>
                   <Text style={styles.folderCardName} numberOfLines={1}>
                     {f.name}
                   </Text>
-                  <Text style={styles.folderCardCount}>{f.bookIds.length} 本</Text>
+                  <Text style={styles.folderCardCount}>{f.lock ? '已加锁' : `${f.bookIds.length} 本`}</Text>
                 </Pressable>
               ))}
             </ScrollView>
@@ -368,7 +448,7 @@ export function ShelfScreen() {
               </Text>
               <Text style={styles.emptyShelfSub}>
                 {shelf.length === 0
-                  ? '点右上角导入本地 EPUB / TXT，或去「找书」挑一本。'
+                  ? '点右上角导入本地书籍（EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF），或去「找书」挑一本。'
                   : '下面只显示还没归档的书；点开上方文件夹，可以继续添加、移出或删除。'}
               </Text>
             </GlassPanel>
@@ -394,16 +474,17 @@ export function ShelfScreen() {
         <Text style={[styles.tailNote, desktop && styles.tailNoteDesk]}>
           {bridge.ok
             ? '书架、文件夹与阅读进度会自动同步到云端；导入或下载的书，换设备登录同一地址就能接着读。'
-            : '点右上角导入本机 EPUB / TXT · 连接书源后书架、文件夹与阅读进度会自动同步到云端'}
+            : '点右上角导入本机书籍 · EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF · 连接书源后书架、文件夹与阅读进度会自动同步到云端'}
         </Text>
       </ScrollView>
 
       {/* 新建文件夹弹窗 */}
-      <Sheet visible={newFolderOpen} onClose={() => setNewFolderOpen(false)}>
+      <Sheet visible={newFolderOpen} onClose={closeNewFolder}>
         <View style={styles.newFolderSheet}>
           <Text style={styles.sheetTitle}>新建文件夹</Text>
           <Text style={styles.sheetSub}>按系列、作者或阅读计划整理你的书架</Text>
           <TextInput
+            testID="folder-name-input"
             value={folderName}
             onChangeText={setFolderName}
             placeholder="例如：武侠 / 待读清单"
@@ -414,17 +495,127 @@ export function ShelfScreen() {
             onSubmitEditing={submitNewFolder}
             style={styles.input}
           />
+          <Pressable
+            testID="folder-new-lock-toggle"
+            onPress={() => {
+              const next = !newFolderLock;
+              setNewFolderLock(next);
+              if (!next) {
+                setNewFolderPwd('');
+                setNewFolderPwd2('');
+              }
+            }}
+            style={styles.lockToggle}
+            accessibilityRole="switch"
+            accessibilityState={{ checked: newFolderLock }}
+            accessibilityLabel="给文件夹加锁"
+          >
+            <View style={[styles.lockCheckbox, newFolderLock && styles.lockCheckboxOn]}>
+              {newFolderLock ? <Icon name="check" size={13} color={colors.cream} /> : null}
+            </View>
+            <Icon name="lock" size={16} color={newFolderLock ? colors.tint : colors.ink2} />
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.lockToggleTitle}>给文件夹加锁</Text>
+              <Text style={styles.lockToggleSub}>打开文件夹前需要输入密码</Text>
+            </View>
+          </Pressable>
+          {newFolderLock ? (
+            <>
+              <TextInput
+                testID="folder-new-password"
+                value={newFolderPwd}
+                onChangeText={setNewFolderPwd}
+                placeholder="设置密码（4–32 位）"
+                placeholderTextColor={colors.ink3}
+                secureTextEntry
+                maxLength={32}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="next"
+                style={styles.input}
+              />
+              <TextInput
+                testID="folder-new-password2"
+                value={newFolderPwd2}
+                onChangeText={setNewFolderPwd2}
+                placeholder="再输入一次密码"
+                placeholderTextColor={colors.ink3}
+                secureTextEntry
+                maxLength={32}
+                autoCapitalize="none"
+                autoCorrect={false}
+                returnKeyType="done"
+                onSubmitEditing={submitNewFolder}
+                style={styles.input}
+              />
+            </>
+          ) : null}
           <View style={styles.sheetActions}>
-            <Pressable onPress={() => setNewFolderOpen(false)} style={[styles.cancelBtn, { flex: 1 }]} accessibilityRole="button">
+            <Pressable onPress={closeNewFolder} style={[styles.cancelBtn, { flex: 1 }]} accessibilityRole="button">
               <Text style={styles.cancelTxt}>取消</Text>
             </Pressable>
             <Pressable
+              testID="folder-create-submit"
               onPress={submitNewFolder}
               disabled={!folderName.trim()}
               style={[styles.createBtn, { flex: 1 }, !folderName.trim() && { opacity: 0.4 }]}
               accessibilityRole="button"
             >
-              <Text style={styles.createTxt}>创建</Text>
+              <Text style={styles.createTxt}>{newFolderLock ? '创建并加锁' : '创建'}</Text>
+            </Pressable>
+          </View>
+        </View>
+      </Sheet>
+
+      {/* 已加锁文件夹：打开前输入密码 */}
+      <Sheet visible={!!unlockTarget} onClose={closeUnlock}>
+        <View style={styles.unlockSheet} testID="folder-unlock-sheet">
+          <View style={styles.unlockHead}>
+            <View style={styles.unlockIcon}>
+              <Icon name="lock" size={20} color={colors.tint} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={styles.sheetTitle}>文件夹已加锁</Text>
+              <Text style={styles.sheetSub} numberOfLines={1}>
+                输入密码打开「{unlockTarget?.name}」
+              </Text>
+            </View>
+          </View>
+          <TextInput
+            testID="folder-unlock-password"
+            value={unlockPwd}
+            onChangeText={(v) => {
+              setUnlockPwd(v);
+              if (unlockErr) setUnlockErr('');
+            }}
+            placeholder="输入文件夹密码"
+            placeholderTextColor={colors.ink3}
+            secureTextEntry
+            autoFocus
+            maxLength={32}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="done"
+            onSubmitEditing={submitUnlock}
+            style={[styles.input, unlockErr ? styles.inputError : null]}
+          />
+          {unlockErr ? (
+            <Text testID="folder-unlock-error" style={styles.unlockError}>
+              {unlockErr}
+            </Text>
+          ) : null}
+          <View style={styles.sheetActions}>
+            <Pressable onPress={closeUnlock} style={[styles.cancelBtn, { flex: 1 }]} accessibilityRole="button">
+              <Text style={styles.cancelTxt}>取消</Text>
+            </Pressable>
+            <Pressable
+              testID="folder-unlock-submit"
+              onPress={submitUnlock}
+              disabled={!unlockPwd}
+              style={[styles.createBtn, { flex: 1 }, !unlockPwd && { opacity: 0.4 }]}
+              accessibilityRole="button"
+            >
+              <Text style={styles.createTxt}>打开</Text>
             </Pressable>
           </View>
         </View>
@@ -438,6 +629,14 @@ export function ShelfScreen() {
         onClose={() => setActiveFolderId(null)}
         onAddBooks={addBooksToFolder}
         onRemoveBook={removeBookFromFolder}
+        onSetPassword={(id, pwd) => {
+          const ok = setFolderPassword(id, pwd);
+          showToast(ok ? '文件夹密码已保存' : '设置密码失败');
+        }}
+        onRemovePassword={(id) => {
+          removeFolderPassword(id);
+          showToast('已取消文件夹加锁');
+        }}
         onDeleteFolder={(id) => {
           deleteFolder(id);
           showToast('已删除文件夹（书籍仍在书架）');
@@ -468,7 +667,10 @@ function ShelfBook({
   onOpen: () => void;
 }) {
   const { scale, onPressIn, onPressOut } = usePressScale(0.95);
-  const p = book.progress ?? 0;
+  const p = Math.max(0, Math.min(100, book.progress ?? 0));
+  const unread = p <= 0;
+  const finished = p >= 100;
+  const fillPct = unread ? 0 : Math.max(6, p);
   return (
     <Rise delay={Math.min(index, 6) * 36} distance={8} style={{ width }}>
       <Animated.View style={{ width, transform: [{ scale }] }}>
@@ -478,29 +680,33 @@ function ShelfBook({
           onPressOut={onPressOut}
           accessibilityRole="button"
           accessibilityLabel={`${book.title}，${book.author}`}
+          style={{ flex: 1 }}
         >
-          <Cover book={book} size={desktop ? 'md' : 'sm'} />
-          <Text style={[styles.itemTitle, desktop && { fontSize: 16, lineHeight: 22, marginTop: 10 }]} numberOfLines={2}>
+          <Cover book={book} size={desktop ? 'md' : 'sm'} width={width} />
+          {/* 标题固定两行高度、作者一行、底部进度行等高，保证同排书籍信息对齐 */}
+          <Text style={[styles.itemTitle, desktop && styles.itemTitleDesk]} numberOfLines={2}>
             {book.title}
           </Text>
           <Text style={styles.itemAuthor} numberOfLines={1}>
             {book.author}
           </Text>
-          {pendingDownload ? (
-            <View style={styles.itemPending}>
-              <Icon name="download" size={11} color={colors.tint} strokeWidth={2} />
-              <Text style={styles.itemPendingTxt}>未下载</Text>
-            </View>
-          ) : p > 0 && p < 100 ? (
-            <View style={styles.itemProgress}>
-              <View style={[styles.miniTrack, { flex: 1 }]}>
-                <View style={[styles.miniTrackFill, { width: `${p}%` }]} />
+          <View style={styles.itemFooter}>
+            {pendingDownload ? (
+              <View style={styles.itemPending}>
+                <Icon name="download" size={11} color={colors.tint} strokeWidth={2} />
+                <Text style={styles.itemPendingTxt}>未下载</Text>
               </View>
-              <Text style={styles.itemPct}>{p}%</Text>
-            </View>
-          ) : p >= 100 ? (
-            <Text style={styles.itemDone}>已读完</Text>
-          ) : null}
+            ) : (
+              <>
+                <View style={styles.miniTrack}>
+                  <View style={[styles.miniTrackFill, { width: `${fillPct}%` }]} />
+                </View>
+                <Text style={styles.itemPct} numberOfLines={1}>
+                  {finished ? '已读完' : unread ? '未读' : `${Math.round(p)}%`}
+                </Text>
+              </>
+            )}
+          </View>
         </Pressable>
       </Animated.View>
     </Rise>
@@ -508,8 +714,8 @@ function ShelfBook({
 }
 
 const styles = StyleSheet.create({
-  itemPending: { flexDirection: 'row', alignItems: 'center', gap: 4, marginTop: 4 },
-  itemPendingTxt: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 15, color: colors.tint },
+  itemPending: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18 },
+  itemPendingTxt: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 18, color: colors.tint },
   content: { paddingBottom: 140 },
   contentDesk: {
     width: '100%',
@@ -739,6 +945,19 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  folderLockBadge: {
+    position: 'absolute',
+    right: -4,
+    bottom: -4,
+    width: 19,
+    height: 19,
+    borderRadius: 10,
+    backgroundColor: colors.ink,
+    borderWidth: 2,
+    borderColor: colors.glass,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   folderCardName: { fontFamily: fonts.sans, fontSize: 14.5, fontWeight: '700', color: colors.ink, marginTop: 2 },
   folderCardCount: { fontFamily: fonts.sans, fontSize: 12, color: colors.ink2 },
   folderAddCard: {
@@ -811,21 +1030,25 @@ const styles = StyleSheet.create({
     fontWeight: '500',
     color: colors.ink,
     marginTop: 8,
+    minHeight: 40,
   },
+  itemTitleDesk: { fontSize: 16, lineHeight: 22, marginTop: 10, minHeight: 44 },
   itemAuthor: {
     fontFamily: fonts.sans,
     fontSize: 13,
     lineHeight: 18,
     color: colors.ink2,
-    marginTop: 1,
+    marginTop: 2,
   },
-  itemProgress: {
+  itemFooter: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    marginTop: 6,
+    height: 18,
+    marginTop: 7,
   },
   miniTrack: {
+    flex: 1,
     height: 3,
     borderRadius: 2,
     backgroundColor: colors.well,
@@ -837,18 +1060,13 @@ const styles = StyleSheet.create({
     backgroundColor: colors.tint,
   },
   itemPct: {
+    width: 38,
+    textAlign: 'right',
     fontFamily: fonts.sans,
-    fontSize: 13,
+    fontSize: 12,
     lineHeight: 18,
     color: colors.ink2,
     ...tabular,
-  },
-  itemDone: {
-    fontFamily: fonts.sans,
-    fontSize: 13,
-    lineHeight: 18,
-    color: colors.ink2,
-    marginTop: 6,
   },
   tailNote: {
     fontFamily: fonts.sans,
@@ -879,6 +1097,42 @@ const styles = StyleSheet.create({
     color: colors.ink,
     marginTop: 4,
   },
+  inputError: { borderColor: colors.error },
+  lockToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    padding: 12,
+    borderRadius: radius.tile,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.glass,
+    marginTop: 4,
+  },
+  lockCheckbox: {
+    width: 22,
+    height: 22,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: colors.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.glass,
+  },
+  lockCheckboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
+  lockToggleTitle: { fontFamily: fonts.sans, fontSize: 14, fontWeight: '700', color: colors.ink },
+  lockToggleSub: { fontFamily: fonts.sans, fontSize: 11.5, color: colors.ink2, marginTop: 1 },
+  unlockSheet: { paddingHorizontal: 20, paddingTop: 16, gap: 10 },
+  unlockHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  unlockIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  unlockError: { fontFamily: fonts.sans, fontSize: 12.5, color: colors.error, marginTop: -4 },
   sheetActions: { flexDirection: 'row', gap: 10, marginTop: 8 },
   cancelBtn: {
     height: 46,

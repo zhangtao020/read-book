@@ -1,7 +1,7 @@
 # 藏卷 · Windows 桌面版（Electron 壳）
 
 桌面版不复制一套业务代码：直接加载 `npm run export:web` 产出的 `dist/`，再用一个极小的 Electron 壳把它包成 Windows 可执行程序。
-读书、导入 EPUB / TXT、翻页、护眼、听书（神经语音 / 系统朗读回退）与 Web 预览完全同源，改一次 `src/` 导出后即可重新打包。
+读书、导入 EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF、翻页、护眼、听书（神经语音 / 系统朗读回退）与 Web 预览完全同源，改一次 `src/` 导出后即可重新打包。DJVU 文字层提取在桌面端转发到云端 `/api/convert`（外部桥接模式下转发到本机桥接）。
 
 ## 运行方式（成品）
 

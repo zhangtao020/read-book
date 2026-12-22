@@ -13,6 +13,20 @@ import { BOOKS_STORE, getWebDb, idbDelete, idbGet, idbPut, isQuotaError } from '
 const PREFIX = 'cangjuan.book.';
 const DIR_NAME = 'cangjuan-books';
 
+/** 最近读过的正文按书缓存（长书 JSON 解析一次要几百毫秒，再次打开 / 切书不必重新解析） */
+const contentMem = new Map<string, Chapter[]>();
+const CONTENT_MEM_LIMIT = 3;
+
+function rememberContent(id: string, chapters: Chapter[]): void {
+  if (contentMem.has(id)) contentMem.delete(id);
+  contentMem.set(id, chapters);
+  while (contentMem.size > CONTENT_MEM_LIMIT) {
+    const oldest = contentMem.keys().next().value;
+    if (oldest === undefined) break;
+    contentMem.delete(oldest);
+  }
+}
+
 function webKey(id: string) {
   return PREFIX + id;
 }
@@ -58,6 +72,7 @@ export async function saveBookContent(id: string, chapters: Chapter[]): Promise<
         await idbPut(db, BOOKS_STORE, id, json);
         // 迁移完成后清掉旧的 localStorage 副本，释放约 5MB 的浏览器配额
         dropLegacyWeb(id);
+        rememberContent(id, chapters);
         return;
       } catch (e) {
         if (isQuotaError(e)) throw new Error('本机存储空间不足，清理一些书籍或站点数据后再试');
@@ -66,6 +81,7 @@ export async function saveBookContent(id: string, chapters: Chapter[]): Promise<
     }
     try {
       localStorage.setItem(webKey(id), json);
+      rememberContent(id, chapters);
     } catch {
       throw new Error('本机存储空间不足，换一本小一点的书试试');
     }
@@ -74,9 +90,12 @@ export async function saveBookContent(id: string, chapters: Chapter[]): Promise<
   const file = await nativeFile(id);
   if (!file.exists) file.create({ intermediates: true });
   await file.write(json);
+  rememberContent(id, chapters);
 }
 
 export async function loadBookContent(id: string): Promise<Chapter[] | null> {
+  const mem = contentMem.get(id);
+  if (mem) return mem;
   try {
     let json: string | null = null;
     if (Platform.OS === 'web') {
@@ -106,7 +125,10 @@ export async function loadBookContent(id: string): Promise<Chapter[] | null> {
     }
     if (!json) return null;
     const data = JSON.parse(json);
-    return Array.isArray(data) && data.length ? (data as Chapter[]) : null;
+    if (!(Array.isArray(data) && data.length)) return null;
+    const chapters = data as Chapter[];
+    rememberContent(id, chapters);
+    return chapters;
   } catch {
     return null;
   }
@@ -130,7 +152,37 @@ export async function hasBookContent(id: string): Promise<boolean> {
   }
 }
 
+/** 本机离线正文大小（字节），用于「本机文件目录」展示 */
+export async function getBookContentBytes(id: string): Promise<number> {
+  try {
+    if (Platform.OS === 'web') {
+      const db = await getWebDb();
+      if (db) {
+        const raw = await idbGet<unknown>(db, BOOKS_STORE, id);
+        if (typeof raw === 'string' && raw) return raw.length;
+      }
+      const legacy = readLegacyWeb(id);
+      return legacy ? legacy.length : 0;
+    }
+    const file = await nativeFile(id);
+    if (!file.exists) return 0;
+    const size = (file as unknown as { size?: number }).size;
+    return typeof size === 'number' && size > 0 ? size : (await file.text()).length;
+  } catch {
+    return 0;
+  }
+}
+
+/** 离线正文的存放位置说明（Web / 原生不同，供「本机文件目录」展示） */
+export function offlineDirHint(): string {
+  if (Platform.OS === 'web') return '浏览器本地存储 · IndexedDB「cangjuan」/ cangjuan-books';
+  if (Platform.OS === 'ios') return '本机文件 App · 藏卷 / cangjuan-books';
+  if (Platform.OS === 'android') return '本机存储 · Android/data · cangjuan-books';
+  return '本机文档目录 · cangjuan-books';
+}
+
 export async function removeBookContent(id: string): Promise<void> {
+  contentMem.delete(id);
   try {
     if (Platform.OS === 'web') {
       dropLegacyWeb(id);
