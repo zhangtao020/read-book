@@ -4,11 +4,12 @@
 
 ## 功能
 
-- **书架**：网格书格、文件夹（支持密码加锁）、阅读进度、自动配色的几何纹样书封，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式；未下载的书籍标出「未下载」，点开后可直接下载到本机并进入阅读，下载后的正文先落地本机立即阅读，并在后台可靠同步到云端（上传队列可断点续传）。
+- **书架**：网格书格、文件夹（支持密码加锁与独立详情页）、阅读进度、自动配色的几何纹样书封，纸面 · 墨色 · 编辑式设计，支持全局墨水屏模式；未下载的书籍标出「未下载」，点开后可直接下载到本机并进入阅读，下载后的正文先落地本机立即阅读，并在后台可靠同步到云端（上传队列可断点续传）。
+- **离线阅读**：「我的」页提供离线阅读页面，逐本展示下载进度与存储位置；支持把单本书下载到电脑 / 手机。
 - **找书**：接入 zlib 书源检索与下载（由本机桥接服务或桌面版内置引擎提供），支持格式/语言筛选与中文推荐词。
 - **阅读器**：分页 / 滚动排版、字号 / 行距 / 页边距调节、多主题、目录跳转、划线笔记与进度同步；本地导入 `.epub`（OPF 元数据、spine 章节、ruby 注音清理）、`.txt`（UTF-8 / GBK 自动识别、章节自动切分）、`.fb2`、`.mobi`、`.azw3`、`.rtf`、`.pdf`、`.djvu` 等格式。
-- **听书**：原生端 `expo-audio` 流式播放 + `expo-speech` 系统朗读回退；支持后台播放、迷你播放条、定时关闭与离线语音包。
-- **账号与同步**：书架状态、书籍正文与进度跨端同步，服务地址可在应用内配置。
+- **听书**：在线章节听书（多端语音接入）+ 原生端 `expo-audio` 流式播放与 `expo-speech` 系统朗读回退；支持后台播放、迷你播放条、定时关闭与离线语音包。
+- **账号与同步**：书架状态、书籍正文与进度跨端同步。
 
 ## 技术栈
 
@@ -21,12 +22,12 @@ Expo SDK 58 · React Native 0.88 · React 19 · TypeScript · expo-audio / expo-
 ├─ app.config.ts             Expo 应用配置（名称、包名、插件、热更新）
 ├─ metro.config.js           Metro 解析配置（mobi-parser 浏览器入口）
 ├─ src/                      业务代码
-│  ├─ api/                   桥接、账号、同步、热更新接口
-│  ├─ audio/                 听书播放、会话与语音缓存
+│  ├─ api/                   服务地址、账号、同步、热更新接口
+│  ├─ audio/                 听书播放、在线章节音频、会话与语音缓存
 │  ├─ books/                 EPUB / TXT / MOBI / PDF 等解析、本地存储与下载
 │  ├─ components/            通用组件
 │  ├─ reader/                分页、选区、高亮与笔记
-│  ├─ screens/               书架 / 找书 / 阅读器 / 我的
+│  ├─ screens/               书架 / 文件夹 / 找书 / 阅读器 / 离线 / 我的
 │  └─ theme.ts / store.tsx   主题与全局状态
 ├─ plugins/                  Expo config plugin（Android 明文桥接放行）
 ├─ bridge/                   本地书源桥接服务（Python）
@@ -48,7 +49,7 @@ npm run web            # Web 版
 npm run typecheck      # TypeScript 检查
 ```
 
-真机访问本机桥接：在「我的 → 桥接地址」里填写电脑的局域网 IP（如 `http://192.168.x.x:7788`）；Android 模拟器默认 `http://10.0.2.2:7788`，iOS 模拟器默认 `http://127.0.0.1:7788`。
+服务地址通过环境变量 `EXPO_PUBLIC_BRIDGE_BASE` 在构建时注入（仓库不内置任何私有域名）：原生端默认使用它，未设置时回退到本机桥接（Android 模拟器默认 `http://10.0.2.2:7788`，iOS 模拟器默认 `http://127.0.0.1:7788`）；Web 端始终同源。真机联调可在 `.env` 或命令行里设置 `EXPO_PUBLIC_BRIDGE_BASE=http://<电脑局域网 IP>:7788`。
 
 ## iOS 未签名 IPA（GitHub Actions）
 
@@ -60,12 +61,14 @@ npm run typecheck      # TypeScript 检查
 4. `xcodebuild archive`（关闭代码签名）
 5. 打包 `Payload/*.app` 为 `.ipa`，上传 Artifact
 
+构建前请在仓库 **Settings → Secrets and variables → Actions → Secrets** 添加 `BRIDGE_BASE_URL`（线上服务地址，只写进 Secret，不进入源码）。工作流会在打包阶段把它注入为 `EXPO_PUBLIC_BRIDGE_BASE` 并内联进 JS bundle，这样打出的 IPA 首次启动即可直连服务端；若未配置该 Secret，IPA 会回退到本机桥接地址（真机无法连接）。
+
 触发方式：
 
 - 在 GitHub 仓库 **Actions → iOS IPA (unsigned) → Run workflow**；或
-- 推送 `v*` 标签（如 `git tag v0.9.12 && git push origin v0.9.12`），产物同时挂到 GitHub Release。
+- 推送 `v*` 标签（如 `git tag v0.9.19 && git push origin v0.9.19`），产物同时挂到 GitHub Release。
 
-> 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。
+> 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。服务地址会随 bundle 内联进 IPA，可被反解出来，请勿在 IPA 中放置任何密钥。
 
 ## Android 打包
 

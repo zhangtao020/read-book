@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Animated, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { Animated, Keyboard, Modal, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, MAX_WIDTH, radius } from '../theme';
-import { DUR, EASE_OUT, NATIVE } from '../motion';
+import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
 import { useIsDesktop } from '../layout';
 
 type Props = {
@@ -11,26 +12,65 @@ type Props = {
 };
 
 /**
- * 底部弹层：28pt 顶部圆角面板 + 36×5pt 抓杆。
- * 离场也要有动画：Modal 用 animationType="none"，由 Animated 负责遮罩淡入与面板上浮（EASE_OUT，无回弹）。
+ * 底部弹层：顶部大圆角面板 + 36×5pt 抓杆。
+ * - Modal 用 animationType="none"，由 Animated 负责遮罩淡入与面板位移：
+ *   iOS 用弹簧（带回弹、跟手，类似系统 sheet），Android 用 EASE_OUT 时间曲线（Material 风格），桌面/Web 居中淡入。
+ * - 软键盘弹出时整体上移，并压缩面板最大高度，避免输入框被键盘遮挡。
+ * - 底部内容留出安全区距离，避免最后一行与手势条 / 底部页签重叠。
  */
 export function Sheet({ visible, onClose, children }: Props) {
   const desktop = useIsDesktop();
+  const insets = useSafeAreaInsets();
+  const isIOS = Platform.OS === 'ios';
   const [mounted, setMounted] = useState(visible);
-  const v = useRef(new Animated.Value(0)).current;
+  const [kb, setKb] = useState(0);
+  const backdrop = useRef(new Animated.Value(0)).current;
+  const panel = useRef(new Animated.Value(0)).current;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  // 软键盘高度（原生端）
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = isIOS ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = isIOS ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      setKb(e?.endCoordinates?.height ?? 0);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => setKb(0));
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, [isIOS]);
 
   useEffect(() => {
     if (visible) {
       setMounted(true);
-      v.stopAnimation();
-      v.setValue(0);
-      Animated.timing(v, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+      backdrop.stopAnimation();
+      panel.stopAnimation();
+      backdrop.setValue(0);
+      panel.setValue(0);
+      Animated.timing(backdrop, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+      if (desktop) {
+        Animated.timing(panel, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+      } else if (isIOS) {
+        Animated.spring(panel, { toValue: 1, useNativeDriver: NATIVE, ...SPRING_SOFT }).start();
+      } else {
+        Animated.timing(panel, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+      }
     } else if (mounted) {
-      Animated.timing(v, { toValue: 0, duration: DUR.fast, easing: EASE_OUT, useNativeDriver: NATIVE }).start(({ finished }) => {
-        if (finished) setMounted(false);
-      });
+      backdrop.stopAnimation();
+      panel.stopAnimation();
+      Animated.timing(backdrop, { toValue: 0, duration: isIOS ? 200 : DUR.fast, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+      Animated.timing(panel, { toValue: 0, duration: isIOS ? 200 : DUR.fast, easing: EASE_OUT, useNativeDriver: NATIVE }).start(
+        ({ finished }) => {
+          if (finished) {
+            setMounted(false);
+            setKb(0);
+          }
+        },
+      );
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
@@ -47,28 +87,38 @@ export function Sheet({ visible, onClose, children }: Props) {
 
   if (!mounted) return null;
 
-  const translateY = v.interpolate({ inputRange: [0, 1], outputRange: [desktop ? 20 : 56, 0] });
+  const lift = desktop ? 20 : isIOS ? 104 : 64;
+  const translateY = panel.interpolate({ inputRange: [0, 1], outputRange: [lift, 0] });
+  const kbOn = kb > 0;
+  const bottomPad = kbOn ? 24 : Math.max(insets.bottom, 16) + 20;
 
   return (
     <Modal visible transparent animationType="none" onRequestClose={() => onCloseRef.current()} statusBarTranslucent>
-      <View style={[styles.root, desktop && styles.rootDesk]}>
-        <Animated.View pointerEvents={visible ? 'auto' : 'none'} style={[styles.backdrop, { opacity: v }]}>
-          {/* onPressIn 兜底 iOS Safari：触点在遮罩上按下即关闭，不等 click 合成 */}
+      <View style={[styles.root, desktop && styles.rootDesk, !desktop && kbOn ? { paddingBottom: kb } : null]}>
+        <Animated.View pointerEvents={visible ? 'auto' : 'none'} style={[styles.backdrop, { opacity: backdrop }]}>
+          {/* onPressIn 兜底 iOS Safari：触点在遮罩上按下即关闭，不等 click 合成；只绑定一次避免重复触发 */}
           <Pressable
             style={styles.fill}
             onPressIn={() => onCloseRef.current()}
-            onPress={() => onCloseRef.current()}
             accessibilityRole="button"
             accessibilityLabel="关闭"
           />
         </Animated.View>
-        <Animated.View style={[styles.sheet, desktop && styles.sheetDesk, { opacity: v, transform: [{ translateY }] }]}>
+        <Animated.View
+          style={[
+            styles.sheet,
+            desktop && styles.sheetDesk,
+            !desktop && kbOn ? styles.sheetKb : null,
+            { opacity: backdrop, transform: [{ translateY }] },
+          ]}
+        >
           {desktop ? null : <View style={styles.grab} />}
           <ScrollView
             bounces={false}
             showsVerticalScrollIndicator={false}
-            contentContainerStyle={{ paddingBottom: 24 }}
+            contentContainerStyle={{ paddingBottom: bottomPad }}
             keyboardShouldPersistTaps="handled"
+            keyboardDismissMode={isIOS ? 'interactive' : 'on-drag'}
           >
             {children}
           </ScrollView>
@@ -114,6 +164,7 @@ const styles = StyleSheet.create({
           elevation: 16,
         }),
   },
+  sheetKb: { maxHeight: '78%' },
   rootDesk: { justifyContent: 'center' },
   sheetDesk: {
     maxWidth: 600,

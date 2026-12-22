@@ -3,25 +3,28 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Cover } from './Cover';
 import { PrimaryButton, SecondaryButton } from './Glass';
 import { Sheet } from './Sheet';
-import { DownloadDoneSheet, type DownloadDoneInfo } from './DownloadDoneSheet';
+import type { DownloadDoneInfo } from './DownloadDoneSheet';
 import { downloadPercent, downloadStageText } from '../books/downloadStatus';
 import { colors, fonts, tabular } from '../theme';
 import { useStore } from '../store';
 import type { Book } from '../types';
 
-type Props = { book: Book | null; onClose: () => void };
+type Props = {
+  book: Book | null;
+  onClose: () => void;
+  /** 下载完成后交给外层统一弹出「下载完成」面板：同一时间只允许存在一个底部弹层，绝不叠加 */
+  onDownloadDone: (info: DownloadDoneInfo) => void;
+};
 
 /** 书籍详情弹层：封面 + 标题 + 四个事实字段 + 简介 + 次/主两个胶囊按钮 */
-export function BookDetailSheet({ book, onClose }: Props) {
+export function BookDetailSheet({ book, onClose, onDownloadDone }: Props) {
   const { addToShelf, downloadShelfBook, inShelf, showToast, downloadProgress } = useStore();
   const [downloading, setDownloading] = useState(false);
   const [saved, setSaved] = useState<{ path?: string; name?: string } | null>(null);
-  const [downloadDone, setDownloadDone] = useState<DownloadDoneInfo | null>(null);
 
   useEffect(() => {
     setDownloading(false);
     setSaved(null);
-    setDownloadDone(null);
   }, [book?.id]);
 
   if (!book) return <Sheet visible={false} onClose={onClose}>{null}</Sheet>;
@@ -55,19 +58,21 @@ export function BookDetailSheet({ book, onClose }: Props) {
     const name = res.name || book.title;
     if (res.readable === false) {
       setSaved({ path: `${name} · 已加入书架（该格式暂不能解析正文）`, name });
-      setDownloadDone({ name, bytes: res.bytes, readable: false, cloudPending: res.cloudPending });
       showToast('已下载并加入书架；该格式正文暂不支持解析');
+      // 先收起详情弹层，再由外层弹出「下载完成」面板：两个弹层互斥，不叠加
+      onClose();
+      onDownloadDone({ name, bytes: res.bytes, readable: false, cloudPending: res.cloudPending });
       return;
     }
     setSaved({ path: `${name} · 已加入书架`, name });
-    setDownloadDone({ name, bytes: res.bytes, readable: true, cloudPending: res.cloudPending });
     showToast(res.cloudPending ? '已下载，正在后台同步到云端' : '已下载，加入书架并同步到云端');
+    onClose();
+    onDownloadDone({ name, bytes: res.bytes, readable: true, cloudPending: res.cloudPending });
   };
 
   const progress = book ? downloadProgress[book.id] : undefined;
 
   return (
-    <>
     <Sheet visible={!!book} onClose={onClose}>
       <View style={styles.head}>
         <View style={{ width: 84 }}>
@@ -121,9 +126,9 @@ export function BookDetailSheet({ book, onClose }: Props) {
           </Text>
         </View>
       ) : null}
+      {/* 底部留白：滚动到底时最后一行不贴住面板底缘 / 手势条（安全区由 Sheet 统一叠加） */}
+      <View style={styles.tail} />
     </Sheet>
-    <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
-    </>
   );
 }
 
@@ -177,4 +182,5 @@ const styles = StyleSheet.create({
   dlTrack: { height: 4, borderRadius: 2, backgroundColor: colors.well, overflow: 'hidden' },
   dlFill: { height: 4, borderRadius: 2, backgroundColor: colors.tint },
   dlHint: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, color: colors.ink2, marginTop: 7, ...tabular },
+  tail: { height: 16 },
 });

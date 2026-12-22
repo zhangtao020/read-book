@@ -52,3 +52,12 @@ release/
 
 # 讯飞超拟人凭据（app_id/api_key/api_secret + 自定义发音人表）
 bridge/.xfyun.json
+
+# 听书语音生成工具（已迁出至 D:\p_work\BookVoiceCreate，禁止入库/上传服务器）
+/tools/audiobook/
+/docs/audiobook-design.md
+
+# Python 缓存与本地调试日志
+__pycache__/
+*.pyc
+/bridge/*.log

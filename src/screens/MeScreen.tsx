@@ -10,11 +10,13 @@ import { TurnPicker, turnLabel } from '../components/TurnPicker';
 import { colors, fonts, radius, readerThemes, tabular } from '../theme';
 import { PopNumber, Rise } from '../motion';
 import { useStore } from '../store';
-import { formatBytes } from '../api/bridge';
-import { getBookContentBytes, hasBookContent, offlineDirHint } from '../books/storage';
+import { hasBookContent, offlineDirHint } from '../books/storage';
+import { webSavePlatform } from '../books/download';
+import { OfflineScreen } from './OfflineScreen';
 import { enterFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
 import { clampLineSpacing, LINE_SPACING_STEP } from '../reader/prefs';
 import { useIsDesktop } from '../layout';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 const HAIR = StyleSheet.hairlineWidth;
 
@@ -55,19 +57,17 @@ export function MeScreen() {
     showToast,
     authUser,
     logout,
-    cacheShelfOffline,
-    openReader,
+    offlineRunning,
   } = useStore();
   const desktop = useIsDesktop();
+  const insets = useSafeAreaInsets();
   const [loggingOut, setLoggingOut] = React.useState(false);
-  const [offlineBusy, setOfflineBusy] = React.useState(false);
   const [offlineReady, setOfflineReady] = React.useState(0);
-  /** 本机离线文件目录弹层（已全部下载本机后，按钮变为「打开文件目录」） */
-  const [filesOpen, setFilesOpen] = React.useState(false);
+  /** 离线阅读独立页面：展示每本书的下载进度与存放位置 */
+  const [offlineOpen, setOfflineOpen] = React.useState(false);
+  const [offlineAutoStart, setOfflineAutoStart] = React.useState(false);
   const [themeSheetOpen, setThemeSheetOpen] = React.useState(false);
   const [turnSheetOpen, setTurnSheetOpen] = React.useState(false);
-  const [filesLoading, setFilesLoading] = React.useState(false);
-  const [fileRows, setFileRows] = React.useState<{ id: string; title: string; author: string; bytes: number }[]>([]);
   const initial = (authUser?.username || '藏').trim().slice(0, 1).toUpperCase();
   const allOffline = shelf.length > 0 && offlineReady >= shelf.length;
 
@@ -79,7 +79,7 @@ export function MeScreen() {
     return () => {
       cancelled = true;
     };
-  }, [shelf]);
+  }, [shelf, offlineRunning]);
 
   const doLogout = async () => {
     if (loggingOut) return;
@@ -105,8 +105,9 @@ export function MeScreen() {
   const inWeb = Platform.OS === 'web';
   const standalone = isStandalone();
   const iosWeb = isIOSWeb();
+  // React Native 原生端有 window（= globalThis）但没有 location，必须先判 typeof location
   const secureContext =
-    typeof window === 'undefined'
+    typeof window === 'undefined' || typeof location === 'undefined'
       ? true
       : !!window.isSecureContext ||
         location.protocol === 'https:' ||
@@ -143,45 +144,13 @@ export function MeScreen() {
     if (bridge.ok) showToast('同步完成');
   };
 
-  const doCacheOffline = async () => {
-    if (offlineBusy) return;
+  const openOfflinePage = (autoStart: boolean) => {
     if (!shelf.length) {
       showToast('书架还是空的，先导入或找一本书');
       return;
     }
-    setOfflineBusy(true);
-    try {
-      const res = await cacheShelfOffline();
-      const n = await countOfflineReady(shelf);
-      setOfflineReady(n);
-      if (res.failed === 0) {
-        showToast(res.downloaded > 0 ? `已下载 ${res.downloaded} 本书到本机，断网也能读` : '书架上的书都已在本机');
-      } else {
-        showToast(`已缓存 ${n}/${shelf.length} 本，${res.failed} 本暂无法下载${res.error ? `：${res.error}` : ''}`);
-      }
-    } catch (e) {
-      showToast(e instanceof Error ? e.message : '下载失败');
-    } finally {
-      setOfflineBusy(false);
-    }
-  };
-
-  const openOfflineFiles = async () => {
-    setFilesOpen(true);
-    setFilesLoading(true);
-    try {
-      const rows = await Promise.all(
-        shelf.map(async (b) => ({
-          id: b.id,
-          title: b.title,
-          author: b.author || '佚名',
-          bytes: b.id.startsWith('demo:') ? 0 : await getBookContentBytes(b.id),
-        }))
-      );
-      setFileRows(rows);
-    } finally {
-      setFilesLoading(false);
-    }
+    setOfflineAutoStart(autoStart);
+    setOfflineOpen(true);
   };
 
   const doFullscreen = async () => {
@@ -279,7 +248,7 @@ export function MeScreen() {
       <SectionLabel
         desk={desktop}
         label="离线阅读"
-        right={shelf.length > 0 && offlineReady >= shelf.length ? '已全部缓存' : ''}
+        right={offlineRunning ? '下载中' : shelf.length > 0 && offlineReady >= shelf.length ? '已全部缓存' : ''}
       />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
         <View style={styles.syncHero}>
@@ -288,28 +257,50 @@ export function MeScreen() {
           </View>
           <View style={{ flex: 1, minWidth: 0 }}>
             <Text style={styles.syncHeroTitle} testID="offline-status">
-              {offlineBusy ? '正在下载到本机…' : `${offlineReady} / ${shelf.length} 本已在本机`}
+              {offlineRunning ? '正在下载到本机…' : `${offlineReady} / ${shelf.length} 本已在本机`}
             </Text>
             <Text style={styles.syncHeroSub} numberOfLines={2}>
-              正文与离线语音保存在本机，断网也能打开阅读
+              {inWeb ? '缓存在当前浏览器，断网也能读' : '保存在本机，断网也能读'}
             </Text>
           </View>
           <Pressable
             testID="offline-download-button"
-            onPress={() => void (allOffline ? openOfflineFiles() : doCacheOffline())}
-            disabled={offlineBusy || !shelf.length}
+            onPress={() => openOfflinePage(!allOffline)}
+            disabled={!shelf.length}
             accessibilityRole="button"
-            accessibilityLabel={allOffline ? '打开本机文件目录' : '下载书架全部书籍到本机'}
+            accessibilityLabel={
+              offlineRunning
+                ? '查看离线下载进度'
+                : allOffline
+                  ? '查看本机离线文件'
+                  : '打开离线下载页面'
+            }
             style={({ pressed }) => [
               styles.syncBtn,
-              (pressed || offlineBusy || !shelf.length) && { opacity: 0.72 },
+              (pressed || !shelf.length) && { opacity: 0.72 },
             ]}
           >
             <Text style={styles.syncBtnTxt} numberOfLines={1}>
-              {offlineBusy ? '下载中' : allOffline ? '打开文件目录' : '下载到本机'}
+              {offlineRunning ? '查看进度' : allOffline ? '查看文件' : '下载到本机'}
             </Text>
           </Pressable>
         </View>
+        {inWeb && secureContext ? (
+          <View style={styles.offlineLoc} testID="offline-cache-location">
+            <View style={styles.offlineLocHead}>
+              <Icon name="folder" size={14} color={colors.ink2} />
+              <Text style={styles.offlineLocLabel}>缓存位置</Text>
+            </View>
+            <Text style={styles.offlineLocPath} selectable testID="offline-cache-path">
+              {offlineDirHint()}
+            </Text>
+            <Text style={styles.offlineLocHint}>
+              {webSavePlatform() === 'desktop'
+                ? '保存在当前浏览器的本地数据库（IndexedDB），不会写入电脑「下载」文件夹。要保存成电脑上的文件，请点书架上每本书封面右上角的下载按钮。'
+                : '保存在当前浏览器（IndexedDB），不会写入手机文件夹。要保存成手机里的文件，请点书架上每本书封面右上角的下载按钮。'}
+            </Text>
+          </View>
+        ) : null}
         {inWeb && !secureContext ? (
           <Text style={styles.inkHint}>
             当前是 HTTP 访问，浏览器不允许缓存离线页面；请改用 HTTPS 地址打开（iPhone Safari 需 HTTPS 才能离线启动）。
@@ -317,7 +308,9 @@ export function MeScreen() {
         ) : (
           <Text style={styles.inkHint}>
             {inWeb
-              ? '正文存在本机浏览器存储，断网也能读；离线语音在阅读器「听书」面板下载。iPhone 建议「分享 → 添加到主屏幕」，离线更稳定。'
+              ? iosWeb
+                ? '离线语音在阅读器「听书」面板下载；iPhone 建议「分享 → 添加到主屏幕」，离线更稳定。'
+                : '离线语音在阅读器「听书」面板单独下载。'
               : '导入的书已自动存在本机；从云端同步来的书可在这里把正文缓存到本机。'}
           </Text>
         )}
@@ -419,7 +412,7 @@ export function MeScreen() {
     <>
       <SectionLabel desk={desktop} label="关于" />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
-        <Row icon="pages" title="版本" value="0.9.12" />
+        <Row icon="pages" title="版本" value="0.9.19" />
         <Row icon="sync" title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
         <Row icon="plug" title="书源" value="zlib 内置" last />
       </GlassPanel>
@@ -434,7 +427,11 @@ export function MeScreen() {
       <Atmosphere mode="quiet" />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, desktop && styles.contentDesk]}
+        contentContainerStyle={[
+            styles.content,
+            desktop && styles.contentDesk,
+            { paddingBottom: (desktop ? 64 : 140) + Math.max(insets.bottom, 0) },
+          ]}
         showsVerticalScrollIndicator={false}
       >
         {desktop ? (
@@ -477,55 +474,13 @@ export function MeScreen() {
         )}
       </ScrollView>
 
-      {/* 本机离线文件目录：书架书籍已全部缓存本机时，点击按钮查看并打开本机文件 */}
-      <Sheet visible={filesOpen} onClose={() => setFilesOpen(false)}>
-        <View style={styles.filesHead}>
-          <Text style={styles.filesTitle}>本机离线文件</Text>
-          <Text style={styles.filesPath} numberOfLines={2} testID="offline-files-path">
-            {offlineDirHint()}
-          </Text>
-        </View>
-        {filesLoading ? (
-          <Text style={styles.filesEmpty}>正在读取本机文件…</Text>
-        ) : fileRows.length ? (
-          <ScrollView style={styles.filesList} showsVerticalScrollIndicator={false}>
-            {fileRows.map((f) => (
-              <Pressable
-                key={f.id}
-                testID="offline-file-row"
-                onPress={() => {
-                  setFilesOpen(false);
-                  openReader(f.id);
-                }}
-                accessibilityRole="button"
-                accessibilityLabel={`打开 ${f.title}`}
-                style={({ pressed }) => [styles.fileRow, pressed && { backgroundColor: 'rgba(17,17,19,0.04)' }]}
-              >
-                <View style={styles.fileIcon}>
-                  <Icon name="folder" size={18} color={colors.tint} />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.fileTitle} numberOfLines={1}>
-                    {f.title}
-                  </Text>
-                  <Text style={styles.fileSub} numberOfLines={1}>
-                    {f.author} · {f.bytes > 0 ? formatBytes(f.bytes) : '未缓存到本机'}
-                  </Text>
-                </View>
-                <Icon name="chevron" size={14} color={colors.ink3} strokeWidth={2} />
-              </Pressable>
-            ))}
-            <View style={{ height: 12 }} />
-          </ScrollView>
-        ) : (
-          <Text style={styles.filesEmpty}>书架上还没有书籍</Text>
-        )}
-        <Text style={styles.filesHint}>
-          {Platform.OS === 'web'
-            ? 'iPhone 浏览器不开放系统文件目录，离线正文存放在浏览器本地存储（IndexedDB）；把网页「添加到主屏幕」后离线打开更稳定，点书名可直接打开阅读。'
-            : '离线正文存放在本机应用目录 cangjuan-books，点书名可直接打开阅读。'}
-        </Text>
-      </Sheet>
+      {/* 离线阅读独立页面：逐本下载进度 + 所在位置 */}
+      <OfflineScreen
+        visible={offlineOpen}
+        books={shelf}
+        autoStart={offlineAutoStart}
+        onClose={() => setOfflineOpen(false)}
+      />
 
       {/* 阅读主题：常用设置收进底部弹层，我的页保持紧凑 */}
       <Sheet visible={themeSheetOpen} onClose={() => setThemeSheetOpen(false)}>
@@ -665,46 +620,23 @@ const styles = StyleSheet.create({
   },
   secText: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.ink2 },
   secRight: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.tint, fontWeight: '600' },
-  filesHead: { paddingHorizontal: 20, paddingTop: 16, paddingBottom: 10 },
-  filesTitle: { fontFamily: fonts.sans, fontSize: 21, lineHeight: 27, fontWeight: '700', color: colors.ink },
-  filesPath: {
-    fontFamily: fonts.sans,
-    fontSize: 12.5,
-    lineHeight: 18,
-    color: colors.ink2,
-    marginTop: 4,
-  },
-  filesList: { maxHeight: 380, paddingHorizontal: 12 },
-  fileRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 8,
-    paddingVertical: 10,
-    borderRadius: radius.control,
-    minHeight: 58,
-  },
-  fileIcon: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
-    backgroundColor: colors.well,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  fileTitle: { fontFamily: fonts.sans, fontSize: 15.5, lineHeight: 21, fontWeight: '500', color: colors.ink },
-  fileSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.ink2, marginTop: 1, ...tabular },
-  filesEmpty: { paddingHorizontal: 20, paddingVertical: 16, fontFamily: fonts.sans, fontSize: 14, lineHeight: 21, color: colors.ink2 },
-  filesHint: {
-    paddingHorizontal: 20,
-    paddingTop: 10,
-    paddingBottom: 20,
-    fontFamily: fonts.sans,
-    fontSize: 12.5,
-    lineHeight: 19,
-    color: colors.ink2,
-  },
   panel: { marginHorizontal: 16 },
+  offlineLoc: {
+    marginHorizontal: 16,
+    marginTop: 2,
+    marginBottom: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: radius.tile,
+    borderWidth: 0.75,
+    borderColor: colors.hairline,
+    backgroundColor: colors.canvas,
+    gap: 4,
+  },
+  offlineLocHead: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  offlineLocLabel: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 16, fontWeight: '600', color: colors.ink2 },
+  offlineLocPath: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 19, fontWeight: '500', color: colors.ink },
+  offlineLocHint: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 18, color: colors.ink2 },
   accountRow: {
     flexDirection: 'row',
     alignItems: 'center',

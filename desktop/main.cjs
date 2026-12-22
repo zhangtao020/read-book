@@ -2,7 +2,7 @@
  * 藏卷 · Windows 桌面版入口（Electron）
  *   1. 内置静态服务器托管 resources/app/dist 的 Web 构建，固定端口 17888（localStorage 才能持久保存书架与偏好）
  *   2. /api/* 反代到默认桥接 http://127.0.0.1:7788（可用环境变量 CANGJUAN_BRIDGE 覆盖）
- *   3. /api/sync* 转发到云端（可用 CANGJUAN_SYNC_BASE 指定）
+ *   3. /api/sync* 转发到云端（云端地址通过环境变量 CANGJUAN_SYNC_BASE 指定）
  *   4. 单实例锁；外部链接用系统浏览器打开
  */
 const { app, BrowserWindow, Menu, shell } = require('electron');

@@ -7,7 +7,6 @@ SetCompressor /SOLID lzma
 Name "藏卷"
 OutFile "@@OUT_FILE@@"
 InstallDir "$PROGRAMFILES64\藏卷"
-InstallDirRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "InstallLocation"
 RequestExecutionLevel admin
 BrandingText "藏卷读书 v@@APP_VERSION@@"
 ShowInstDetails show
@@ -39,6 +38,17 @@ VIAddVersionKey "LegalCopyright" "Copyright © 2026 藏卷"
 !insertmacro MUI_UNPAGE_INSTFILES
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
+
+Function .onInit
+  ; 卸载信息写入的是 64 位注册表视图；默认 32 位视图读不到 InstallLocation，
+  ; 导致每次安装都回退到 C:\Program Files\藏卷。这里显式切到 64 位读取上次安装目录。
+  SetRegView 64
+  ReadRegStr $0 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Cangjuan" "InstallLocation"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\*.*"
+    StrCpy $INSTDIR $0
+  ${EndIf}
+FunctionEnd
 
 Section "藏卷" SecMain
   SectionIn RO

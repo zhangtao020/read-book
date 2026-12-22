@@ -27,6 +27,8 @@ import { colors, floatingShadow, fonts, radius, readerThemes, tabular, type Read
 import { DUR, EASE_OUT, NATIVE, Pulse, usePressScale } from '../motion';
 import { useOlaValue } from '../anim/useOlaValue';
 import { listenSession } from '../audio/listenSession';
+import { onlineAudioSession } from '../audio/onlineSession';
+import { OnlineAudioPage } from '../components/OnlineAudioPage';
 import { buildBookAudioPack, type PackProgress } from '../audio/offlinePack';
 import { getAudioPackMeta, type AudioPackMeta } from '../audio/audioCache';
 import { Slider } from '../components/Slider';
@@ -126,6 +128,14 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   const chunkPos = sessionHere ? { i: sessionHere.chunkIndex + 1, n: sessionHere.chunkTotal } : { i: 0, n: 0 };
   const ttsFallback = sessionHere?.fallback ?? false;
   const listenActiveHere = listenPhase === 'loading' || listenPhase === 'playing' || listenPhase === 'paused';
+  /** 在线听书页（本书章节音频列表）：独立播放线程，不受阅读影响 */
+  const [onlineOpen, setOnlineOpen] = useState(false);
+  const onlineSnap = useSyncExternalStore(
+    onlineAudioSession.subscribe,
+    onlineAudioSession.getSnapshot,
+    onlineAudioSession.getSnapshot
+  );
+  const onlineHere = onlineSnap && onlineSnap.bookId === book.id ? onlineSnap : null;
   /** 用户手动翻到其他页/章节浏览时暂停自动翻页跟随，但不影响后台朗读继续 */
   const [followListen, setFollowListen] = useState(true);
   /** 听书音色目录：默认内置；桥接可用时拉 /api/voices 拿真实列表（含控制台添加的讯飞超拟人音色） */
@@ -1011,6 +1021,34 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
         </>
       ) : null}
 
+      {/* 在线听书：进入本书章节音频列表（在线播放 / 下载到本机离线播 / 自动续下一集） */}
+      <Pressable
+        testID="online-audio-btn"
+        onPress={() => setOnlineOpen(true)}
+        accessibilityRole="button"
+        accessibilityLabel="进入在线听书"
+        style={({ pressed }) => [
+          styles.onlineRow,
+          { borderColor: theme.line },
+          pressed && { opacity: 0.72 },
+        ]}
+      >
+        <View style={[styles.onlineIcon, { backgroundColor: theme.well }]}>
+          <Icon name="headphones" size={16} color={theme.tint} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={[styles.onlineTitle, { color: theme.ink }]} numberOfLines={1}>
+            在线听书
+          </Text>
+          <Text style={[styles.onlineSub, { color: theme.ink2 }]} numberOfLines={1}>
+            {onlineHere
+              ? `正在播放 · 第 ${onlineHere.index + 1}/${onlineHere.total} 集 · ${onlineHere.chapterTitle}`
+              : '本章对应一条音频 · 可下载到本机离线收听'}
+          </Text>
+        </View>
+        <Icon name="chevron" size={16} color={theme.ink2} />
+      </Pressable>
+
       {/* 脚注：当前引擎说明 / 未启用提示（告警态用 tint 强调） */}
       <View style={[styles.listenRule, { backgroundColor: theme.line }]} />
       <Text
@@ -1679,6 +1717,14 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
       </Sheet>
 
       <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
+
+      {/* 在线听书页：章节音频列表（播放会话独立，关掉本页也继续播） */}
+      <OnlineAudioPage
+        visible={onlineOpen}
+        onClose={() => setOnlineOpen(false)}
+        book={book}
+        chapters={chapters}
+      />
     </Animated.View>
   );
 }
@@ -1941,6 +1987,24 @@ const styles = StyleSheet.create({
     minWidth: 48,
     textAlign: 'right',
   },
+  onlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 9,
+    borderRadius: radius.control,
+    borderWidth: 0.75,
+  },
+  onlineIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  onlineTitle: { fontFamily: fonts.sans, fontSize: 13.5, lineHeight: 18, fontWeight: '600' },
+  onlineSub: { fontFamily: fonts.sans, fontSize: 11.5, lineHeight: 16, marginTop: 1 },
   listenRule: { height: 0.75, marginTop: -2 },
   listenHint: { fontFamily: fonts.sans, fontSize: 11, lineHeight: 16, marginTop: -4 },
   packBtn: {
@@ -2069,3 +2133,4 @@ const styles = StyleSheet.create({
   noteEmpty: { paddingHorizontal: 20, paddingTop: 8, paddingBottom: 28 },
   noteEmptyTxt: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 22, color: colors.ink2 },
 });
+

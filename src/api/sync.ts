@@ -9,13 +9,52 @@ export type SyncSnapshot = {
 async function fetchJson<T>(
   url: string,
   init?: RequestInit,
-  timeoutMs = 12000
+  timeoutMs = 12000,
+  onBytes?: (loaded: number, total: number) => void
 ): Promise<{ ok: boolean; status?: number; data?: T; error?: string }> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: ctl.signal });
-    const text = await res.text();
+    const total = Number(res.headers.get('content-length') || 0);
+    const encoding = (res.headers.get('content-encoding') || '').toLowerCase();
+    let text = '';
+    // 云端正文接口带 Content-Length 且未压缩时，按接收字节回报下载进度；
+    // 原生端或不支持流式读取的环境直接 res.text()。
+    if (
+      onBytes &&
+      total > 0 &&
+      (!encoding || encoding === 'identity') &&
+      typeof TextDecoder !== 'undefined' &&
+      res.body &&
+      typeof res.body.getReader === 'function'
+    ) {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let loaded = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value && value.length) {
+          chunks.push(value);
+          loaded += value.length;
+          try {
+            onBytes(loaded, total);
+          } catch {
+            // 进度回调失败不影响读取
+          }
+        }
+      }
+      const merged = new Uint8Array(loaded);
+      let offset = 0;
+      for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.length;
+      }
+      text = new TextDecoder('utf-8').decode(merged);
+    } else {
+      text = await res.text();
+    }
     let json: unknown;
     try {
       json = JSON.parse(text);
@@ -93,12 +132,18 @@ export async function uploadBookContent(base: string, book: Book, chapters: Chap
   return !!(r.ok && r.data?.ok);
 }
 
-export async function fetchBookContent(base: string, id: string, token?: string): Promise<Chapter[] | null> {
+export async function fetchBookContent(
+  base: string,
+  id: string,
+  token?: string,
+  onBytes?: (loaded: number, total: number) => void
+): Promise<Chapter[] | null> {
   const params = new URLSearchParams({ id });
   const r = await fetchJson<{ ok?: boolean; chapters?: Chapter[] }>(
     `${base.replace(/\/+$/, '')}/api/sync/books?${params.toString()}`,
     { headers: { Accept: 'application/json', ...authHeaders(token) } },
-    30000
+    30000,
+    onBytes
   );
   if (!r.ok || !r.data?.ok || !Array.isArray(r.data.chapters) || !r.data.chapters.length) return null;
   return r.data.chapters;

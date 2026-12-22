@@ -81,6 +81,14 @@ export async function importBookFile(asset: PickedFile, ctx?: ParseContext): Pro
   return book;
 }
 
+export type OfflineDownloadProgress = {
+  /** 0-100 */
+  percent: number;
+  label: string;
+  loaded?: number;
+  total?: number;
+};
+
 /**
  * 离线下载单本书：确保正文已经写入本机（IndexedDB / 原生文件）。
  * 已缓存直接返回；否则从云端按账号拉取正文再落盘，断网后仍可打开阅读。
@@ -88,8 +96,16 @@ export async function importBookFile(asset: PickedFile, ctx?: ParseContext): Pro
 export async function cacheBookOffline(
   book: Book,
   bridgeBase?: string,
-  authToken?: string
+  authToken?: string,
+  onProgress?: (p: OfflineDownloadProgress) => void
 ): Promise<{ ok: boolean; error?: string }> {
+  const emit = (p: OfflineDownloadProgress) => {
+    try {
+      onProgress?.(p);
+    } catch {
+      // 进度回调失败不影响下载
+    }
+  };
   if (book.id.startsWith('demo:')) return { ok: true };
   const local = await loadBookContent(book.id);
   if (local && local.length) return { ok: true };
@@ -97,12 +113,22 @@ export async function cacheBookOffline(
   if (!base) {
     return { ok: false, error: '当前未连接书源，无法下载正文' };
   }
-  const remote = await fetchBookContent(base, book.id, authToken);
+  emit({ percent: 4, label: '正在连接云端…' });
+  let lastPercent = 4;
+  const remote = await fetchBookContent(base, book.id, authToken, (loaded, total) => {
+    const ratio = total > 0 ? Math.min(1, loaded / total) : 0;
+    const percent = Math.max(8, Math.min(90, Math.round(8 + ratio * 82)));
+    if (percent === lastPercent) return;
+    lastPercent = percent;
+    emit({ percent, label: '正在读取云端正文…', loaded, total });
+  });
   if (!remote || !remote.length) {
     return { ok: false, error: '云端暂无这本书的正文（先在导入它的设备打开一次再试）' };
   }
+  emit({ percent: 94, label: '正在写入本机存储…' });
   try {
     await saveBookContent(book.id, remote);
+    emit({ percent: 100, label: '已保存到本机' });
     return { ok: true };
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : '本机存储写入失败' };

@@ -1,7 +1,7 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
+  Keyboard,
   Platform,
   Pressable,
   ScrollView,
@@ -33,6 +33,41 @@ export function AuthScreen() {
   const [busy, setBusy] = useState(false);
   const passwordRef = useRef<React.ComponentRef<typeof TextInput>>(null);
   const confirmRef = useRef<React.ComponentRef<typeof TextInput>>(null);
+  const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
+  const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [kbHeight, setKbHeight] = useState(0);
+
+  // 监听软键盘高度（iOS 用 will 事件更跟手，Android 只有 did 事件；Web 不处理）
+  useEffect(() => {
+    if (Platform.OS === 'web') return;
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+    const showSub = Keyboard.addListener(showEvent, (e) => {
+      const h = e?.endCoordinates?.height ?? 0;
+      setKbHeight(h);
+      // 键盘升起后把表单滚到底部，保证密码 / 确认密码框完整露出
+      if (revealTimer.current) clearTimeout(revealTimer.current);
+      revealTimer.current = setTimeout(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      }, Platform.OS === 'ios' ? 260 : 140);
+    });
+    const hideSub = Keyboard.addListener(hideEvent, () => {
+      setKbHeight(0);
+    });
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+      if (revealTimer.current) clearTimeout(revealTimer.current);
+    };
+  }, []);
+
+  // 聚焦密码类输入框时，延迟滚动到底部，避免被键盘遮挡
+  const revealPasswordFields = () => {
+    if (revealTimer.current) clearTimeout(revealTimer.current);
+    revealTimer.current = setTimeout(() => {
+      scrollRef.current?.scrollToEnd({ animated: true });
+    }, Platform.OS === 'ios' ? 280 : 160);
+  };
 
   const switchMode = (next: Mode) => {
     if (busy || next === mode) return;
@@ -75,15 +110,20 @@ export function AuthScreen() {
   return (
     <View style={styles.root}>
       <Atmosphere mode="quiet" />
-      <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <View style={{ flex: 1 }}>
         <ScrollView
+          ref={scrollRef}
           style={{ flex: 1 }}
           contentContainerStyle={[
             styles.content,
             desktop && styles.contentDesk,
-            { paddingTop: Math.max(insets.top, 20) + (desktop ? 40 : 46), paddingBottom: Math.max(insets.bottom, 20) + 28 },
+            {
+              paddingTop: Math.max(insets.top, 20) + (desktop ? 40 : 46),
+              paddingBottom: (kbHeight > 0 ? kbHeight + 28 : Math.max(insets.bottom, 20) + 28),
+            },
           ]}
           keyboardShouldPersistTaps="handled"
+          keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
           showsVerticalScrollIndicator={false}
         >
           <View style={[styles.wrap, desktop && styles.wrapDesk]}>
@@ -163,6 +203,7 @@ export function AuthScreen() {
                     autoCorrect={false}
                     autoComplete={mode === 'login' ? 'current-password' : 'new-password'}
                     editable={!busy}
+                    onFocus={revealPasswordFields}
                     returnKeyType={mode === 'register' ? 'next' : 'go'}
                     onSubmitEditing={() => (mode === 'register' ? confirmRef.current?.focus() : void submit())}
                     style={styles.input}
@@ -188,6 +229,7 @@ export function AuthScreen() {
                       autoCorrect={false}
                       autoComplete="new-password"
                       editable={!busy}
+                      onFocus={revealPasswordFields}
                       returnKeyType="go"
                       onSubmitEditing={() => void submit()}
                       style={styles.input}
@@ -228,7 +270,7 @@ export function AuthScreen() {
             <Text style={styles.serverHint}>书架与正文保存在你的藏卷服务中 · 不与其他账号混用</Text>
           </View>
         </ScrollView>
-      </KeyboardAvoidingView>
+      </View>
     </View>
   );
 }

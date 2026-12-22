@@ -30,6 +30,7 @@ import json
 import os
 import re
 import secrets
+import shutil
 import socket
 import ssl
 import struct
@@ -487,9 +488,11 @@ def normalize_book(raw: dict) -> dict:
 
 def api_health(binary: str) -> dict:
     try:
-        return {"ok": True, "version": get_version(binary), "tts": edge_tts is not None, "xfyun": xfyun_ready()}
+        return {"ok": True, "version": get_version(binary), "tts": edge_tts is not None,
+                "xfyun": xfyun_ready(), "audio": True}
     except ZlibError as e:
-        return {"ok": False, "error": e.message, "tts": edge_tts is not None, "xfyun": xfyun_ready()}
+        return {"ok": False, "error": e.message, "tts": edge_tts is not None,
+                "xfyun": xfyun_ready(), "audio": True}
 
 
 def api_voices() -> dict:
@@ -1018,6 +1021,279 @@ def api_convert_djvu(payload: dict) -> dict:
     }
 
 
+# ---------------------------------------------------------------------------
+# AI 听书：书籍章节音频（一本书一个文件夹：manifest.json + ch-001.mp3 ...）
+#   GET  /api/audio/list?bookId=..        -> manifest + 用量
+#   GET  /api/audio/ticket?bookId=&i=     -> 短时签名播放 URL
+#   GET  /api/audio/file?bookId=&i=&uid=&exp=&sig= -> 流式 mp3（支持 Range / HEAD）
+#   POST /api/audio/upload?bookId=&i=     -> 二进制直传单章 mp3（Bearer 或 token 参数）
+#   POST /api/audio/manifest?bookId=      -> 上传/覆盖 manifest.json
+#   GET  /api/audio/usage                 -> 存储用量
+#   GET  /api/audio/queue                 -> 生成队列
+#   POST /api/audio/queue                 -> 加入队列 {bookId,title}
+#   POST /api/audio/queue/remove          -> 移出队列 {bookId}
+#   POST /api/audio/delete                -> 删除一本书的听书音频 {bookId}
+# ---------------------------------------------------------------------------
+AUDIO_QUOTA_BYTES = int(os.environ.get("AUDIO_QUOTA_MB", "800")) * 1024 * 1024
+AUDIO_MAX_UPLOAD = 40 * 1024 * 1024
+AUDIO_TICKET_TTL = 300
+AUDIO_LOCK = threading.Lock()
+AUDIO_SECRET_CACHE: dict[str, str] = {}
+AUDIO_MP3_NAME_RE = re.compile(r'^[^/\\:*?"<>|\x00-\x1f]{1,120}\.mp3$')
+
+
+def _audio_valid_name(name: str | None) -> str | None:
+    """校验章节音频文件名（= 章节标题.mp3），拒绝路径穿越与非法字符。"""
+    s = (name or "").strip()
+    if not s or ".." in s or "/" in s or "\\" in s:
+        return None
+    if not AUDIO_MP3_NAME_RE.match(s):
+        return None
+    return s
+
+
+def _audio_chapter_file(d: Path, i: int) -> Path:
+    """按 manifest 里章节标题对应的 file 定位音频；缺省回退旧命名 ch-xxx.mp3。"""
+    try:
+        manifest = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+        for ch in manifest.get("chapters", []):
+            if isinstance(ch, dict) and int(ch.get("i", -1)) == i:
+                name = _audio_valid_name(ch.get("file"))
+                if name and (d / name).is_file():
+                    return d / name
+                break
+    except Exception:  # noqa: BLE001
+        pass
+    return d / f"ch-{i + 1:03d}.mp3"
+
+
+def _audio_secret(srv) -> str:
+    path = sync_dir_for(srv) / "audio_secret.txt"
+    key = str(path)
+    cached = AUDIO_SECRET_CACHE.get(key)
+    if cached:
+        return cached
+    with AUDIO_LOCK:
+        cached = AUDIO_SECRET_CACHE.get(key)
+        if cached:
+            return cached
+        try:
+            sec = path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            sec = ""
+        if not sec:
+            sec = secrets.token_hex(32)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(sec, encoding="utf-8")
+            except OSError:
+                pass
+        AUDIO_SECRET_CACHE[key] = sec
+        return sec
+
+
+def _audio_root(srv, uid: str) -> Path:
+    return user_sync_dir(srv, uid) / "audio"
+
+
+def _audio_book_dir(srv, uid: str, book_id: str) -> Path:
+    if not BOOK_ID_RE.match(book_id or ""):
+        raise AuthError("无效的书籍 ID", 400, 0)
+    root = _audio_root(srv, uid)
+    d = root / book_id
+    try:
+        if root.resolve() not in d.resolve().parents and d.resolve() != root.resolve():
+            raise AuthError("无效的书籍 ID", 400, 0)
+    except OSError:
+        raise AuthError("无效的书籍 ID", 400, 0)
+    return d
+
+
+def _audio_usage(root: Path) -> int:
+    total = 0
+    if root.is_dir():
+        for p in root.rglob("*.mp3"):
+            try:
+                if p.is_file():
+                    total += p.stat().st_size
+            except OSError:
+                pass
+    return total
+
+
+def _audio_queue_path(srv, uid: str) -> Path:
+    return _audio_root(srv, uid) / "queue.json"
+
+
+def _audio_read_queue(srv, uid: str) -> list:
+    p = _audio_queue_path(srv, uid)
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _audio_write_queue(srv, uid: str, items: list) -> None:
+    _write_json_atomic(_audio_queue_path(srv, uid), items)
+
+
+def api_audio_list(srv, uid: str, book_id: str) -> dict:
+    d = _audio_book_dir(srv, uid, book_id)
+    mp = d / "manifest.json"
+    if not mp.is_file():
+        raise AuthError("这本书还没有生成听书音频", 404, 0)
+    try:
+        manifest = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        raise AuthError("听书清单损坏", 500, 0)
+    usage = {"used": _audio_usage(_audio_root(srv, uid)), "quota": AUDIO_QUOTA_BYTES}
+    # 顶层直接摊平 manifest 字段（App 端 listAudio 按 AudioManifest 解析），同时保留 manifest 键兼容脚本
+    return {**manifest, "ok": True, "manifest": manifest, "usage": usage}
+
+
+def api_audio_ticket(srv, uid: str, book_id: str, i: int, origin: str = "") -> dict:
+    d = _audio_book_dir(srv, uid, book_id)
+    if i < 0 or i > 9999:
+        raise AuthError("无效的章节序号", 400, 0)
+    f = _audio_chapter_file(d, i)
+    if not f.is_file():
+        raise AuthError("章节音频不存在", 404, 0)
+    exp = int(time.time()) + AUDIO_TICKET_TTL
+    sig = hmac.new(_audio_secret(srv).encode("utf-8"), f"{uid}|{book_id}|{i}|{exp}".encode("utf-8"),
+                   hashlib.sha256).hexdigest()[:32]
+    path = (
+        f"/api/audio/file?bookId={quote(book_id, safe='')}&i={i}&uid={quote(uid, safe='')}"
+        f"&exp={exp}&sig={sig}"
+    )
+    url = (origin.rstrip("/") + path) if origin else path
+    return {"ok": True, "url": url, "expiresAt": exp * 1000}
+
+
+def api_audio_verify(srv, qs: dict) -> tuple[Path, int]:
+    book_id = (qs.get("bookId") or [""])[0]
+    uid = (qs.get("uid") or [""])[0]
+    exp_s = (qs.get("exp") or ["0"])[0]
+    sig = (qs.get("sig") or [""])[0]
+    try:
+        i = int((qs.get("i") or ["-1"])[0])
+        exp = int(exp_s)
+    except ValueError:
+        raise AuthError("无效的播放凭证", 403, 0)
+    if not uid or not sig or exp < int(time.time()):
+        raise AuthError("播放凭证已过期", 403, 0)
+    expect = hmac.new(_audio_secret(srv).encode("utf-8"), f"{uid}|{book_id}|{i}|{exp}".encode("utf-8"),
+                      hashlib.sha256).hexdigest()[:32]
+    if not secrets.compare_digest(expect, sig):
+        raise AuthError("无效的播放凭证", 403, 0)
+    d = _audio_book_dir(srv, uid, book_id)
+    f = _audio_chapter_file(d, i)
+    if not f.is_file():
+        raise AuthError("章节音频不存在", 404, 0)
+    return f, i
+
+
+def api_audio_manifest_put(srv, uid: str, book_id: str, manifest: dict) -> dict:
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("chapters"), list):
+        raise AuthError("manifest 格式不正确", 400, 0)
+    d = _audio_book_dir(srv, uid, book_id)
+    d.mkdir(parents=True, exist_ok=True)
+    manifest["bookId"] = book_id
+    manifest["updatedAt"] = int(time.time() * 1000)
+    _write_json_atomic(d / "manifest.json", manifest)
+    return {"ok": True, "updatedAt": manifest["updatedAt"]}
+
+
+def api_audio_upload(srv, uid: str, book_id: str, i: int, data: bytes, file_name: str | None = None) -> dict:
+    if i < 0 or i > 9999:
+        raise AuthError("无效的章节序号", 400, 0)
+    if not data:
+        raise AuthError("上传内容为空", 400, 0)
+    if len(data) > AUDIO_MAX_UPLOAD:
+        raise AuthError("单个章节音频过大（上限 40MB）", 413, 0)
+    if not (data[:3] == b"ID3" or data[:1] == b"\xff"):
+        raise AuthError("不是合法的 MP3 文件", 400, 0)
+    with AUDIO_LOCK:
+        d = _audio_book_dir(srv, uid, book_id)
+        d.mkdir(parents=True, exist_ok=True)
+        name = _audio_valid_name(file_name) or f"ch-{i + 1:03d}.mp3"
+        f = d / name
+        old_size = f.stat().st_size if f.is_file() else 0
+        # 清理同一章的旧命名文件（旧 ch-xxx.mp3 或改名前的章节名文件），避免目录里留重复音频
+        stale_names = {f"ch-{i + 1:03d}.mp3"}
+        try:
+            mf = json.loads((d / "manifest.json").read_text(encoding="utf-8"))
+            for ch in mf.get("chapters", []):
+                if isinstance(ch, dict) and int(ch.get("i", -1)) == i:
+                    old_name = _audio_valid_name(ch.get("file"))
+                    if old_name:
+                        stale_names.add(old_name)
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+        stale_names.discard(name)
+        root = _audio_root(srv, uid)
+        if _audio_usage(root) - old_size + len(data) > AUDIO_QUOTA_BYTES:
+            raise AuthError(
+                f"听书存储空间不足（上限 {AUDIO_QUOTA_BYTES // (1024 * 1024)}MB），请先删除不需要的听书音频",
+                413, 0,
+            )
+        tmp = d / f".{name}.{threading.get_ident()}.tmp"
+        try:
+            tmp.write_bytes(data)
+            os.replace(tmp, f)
+        finally:
+            try:
+                if tmp.exists():
+                    tmp.unlink()
+            except OSError:
+                pass
+        for sn in stale_names:
+            try:
+                (d / sn).unlink(missing_ok=True)
+            except OSError:
+                pass
+    return {"ok": True, "bookId": book_id, "i": i, "file": name, "bytes": len(data)}
+
+
+def api_audio_queue(srv, uid: str) -> dict:
+    return {"ok": True, "queue": _audio_read_queue(srv, uid)}
+
+
+def api_audio_queue_add(srv, uid: str, payload: dict) -> dict:
+    book_id = str(payload.get("bookId") or "").strip()
+    if not BOOK_ID_RE.match(book_id):
+        raise AuthError("无效的书籍 ID", 400, 0)
+    with AUDIO_LOCK:
+        q = _audio_read_queue(srv, uid)
+        if not any(isinstance(x, dict) and x.get("bookId") == book_id for x in q):
+            q.append({
+                "bookId": book_id,
+                "title": str(payload.get("title") or "")[:120],
+                "addedAt": int(time.time() * 1000),
+            })
+            _audio_write_queue(srv, uid, q)
+    return {"ok": True, "queue": q}
+
+
+def api_audio_queue_remove(srv, uid: str, book_id: str) -> dict:
+    with AUDIO_LOCK:
+        q = [x for x in _audio_read_queue(srv, uid) if not (isinstance(x, dict) and x.get("bookId") == book_id)]
+        _audio_write_queue(srv, uid, q)
+    return {"ok": True, "queue": q}
+
+
+def api_audio_delete(srv, uid: str, book_id: str) -> dict:
+    with AUDIO_LOCK:
+        d = _audio_book_dir(srv, uid, book_id)
+        freed = _audio_usage(d)
+        if d.is_dir():
+            shutil.rmtree(d, ignore_errors=True)
+        q = [x for x in _audio_read_queue(srv, uid) if not (isinstance(x, dict) and x.get("bookId") == book_id)]
+        _audio_write_queue(srv, uid, q)
+    return {"ok": True, "freed": freed, "used": _audio_usage(_audio_root(srv, uid)), "quota": AUDIO_QUOTA_BYTES}
+
+
 class BridgeHandler(SimpleHTTPRequestHandler):
     server_version = "CangjuanBridge/0.1"
 
@@ -1062,6 +1338,122 @@ class BridgeHandler(SimpleHTTPRequestHandler):
 
     def _require_user(self) -> dict:
         return api_auth_user(self.server, self._bearer_token())  # type: ignore[arg-type]
+
+    def _public_origin(self) -> str:
+        """当前请求对外的站点来源，用于生成绝对播放 URL（反代后靠 X-Forwarded-*）。"""
+        proto = (self.headers.get("X-Forwarded-Proto") or "http").split(",")[0].strip() or "http"
+        host = (self.headers.get("X-Forwarded-Host") or self.headers.get("Host") or "127.0.0.1").split(",")[0].strip()
+        return f"{proto}://{host}"
+
+    def _send_audio_file(self, f: Path, head_only: bool = False) -> None:
+        """流式返回 mp3，支持单段 Range（206）。"""
+        size = f.stat().st_size
+        start, end, status = 0, size - 1, 200
+        rng = self.headers.get("Range")
+        if rng:
+            m = re.match(r"^\s*bytes=(\d*)-(\d*)\s*$", rng)
+            if m and (m.group(1) or m.group(2)):
+                if m.group(1) == "":
+                    n = int(m.group(2))
+                    start = max(0, size - n)
+                    end = size - 1
+                else:
+                    start = int(m.group(1))
+                    end = int(m.group(2)) if m.group(2) else size - 1
+                if start >= size or end < start:
+                    self.send_response(416)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                status = 206
+        length = end - start + 1
+        self.send_response(status)
+        self.send_header("Content-Type", "audio/mpeg")
+        self.send_header("Accept-Ranges", "bytes")
+        if status == 206:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.send_header("Content-Length", str(length))
+        self.end_headers()
+        if head_only:
+            return
+        with f.open("rb") as fh:
+            fh.seek(start)
+            remain = length
+            while remain > 0:
+                chunk = fh.read(min(256 * 1024, remain))
+                if not chunk:
+                    break
+                try:
+                    self.wfile.write(chunk)
+                except (BrokenPipeError, ConnectionResetError):
+                    break
+                remain -= len(chunk)
+
+    def do_HEAD(self) -> None:  # noqa: N802
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/audio/file":
+            try:
+                f, _i = api_audio_verify(self.server, parse_qs(parsed.query))  # type: ignore[arg-type]
+                return self._send_audio_file(f, head_only=True)
+            except AuthError as e:
+                return self._json({"ok": False, "error": e.message, "code": e.code}, e.status)
+        return super().do_HEAD()
+
+    def _handle_audio_upload(self, parsed) -> None:
+        try:
+            srv = self.server
+            qs = parse_qs(parsed.query)
+            token = self._bearer_token() or (qs.get("token") or [""])[0]
+            user = api_auth_user(srv, token)  # type: ignore[arg-type]
+            book_id = (qs.get("bookId") or [""])[0].strip()
+            try:
+                i = int((qs.get("i") or ["-1"])[0])
+            except ValueError:
+                raise AuthError("无效的章节序号", 400, 0)
+            length = int(self.headers.get("Content-Length") or "0")
+            if length <= 0:
+                raise AuthError("上传内容为空", 400, 0)
+            if length > AUDIO_MAX_UPLOAD:
+                raise AuthError("单个章节音频过大（上限 40MB）", 413, 0)
+            data = self.rfile.read(length)
+            fname = (qs.get("file") or [None])[0]
+            return self._json(api_audio_upload(srv, user["id"], book_id, i, data, fname))  # type: ignore[arg-type]
+        except AuthError as e:
+            return self._json({"ok": False, "error": e.message, "code": e.code}, e.status)
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": f"上传失败：{e}"}, 500)
+
+    def _handle_audio_post(self, route: str, parsed) -> None:
+        try:
+            srv = self.server
+            qs = parse_qs(parsed.query)
+            length = int(self.headers.get("Content-Length") or "0")
+            if length > 2 * 1024 * 1024:
+                return self._json({"ok": False, "error": "请求体过大（上限 2MB）"}, 413)
+            raw = self.rfile.read(length) if length > 0 else b"{}"
+            payload = json.loads(raw.decode("utf-8") or "{}")
+            if not isinstance(payload, dict):
+                payload = {}
+            user = self._require_user()
+            if route == "/api/audio/manifest":
+                book_id = ((qs.get("bookId") or [""])[0] or str(payload.get("bookId") or "")).strip()
+                return self._json(api_audio_manifest_put(srv, user["id"], book_id, payload))  # type: ignore[arg-type]
+            if route == "/api/audio/queue":
+                return self._json(api_audio_queue_add(srv, user["id"], payload))  # type: ignore[arg-type]
+            book_id = ((qs.get("bookId") or [""])[0] or str(payload.get("bookId") or "")).strip()
+            if route == "/api/audio/queue/remove":
+                return self._json(api_audio_queue_remove(srv, user["id"], book_id))  # type: ignore[arg-type]
+            if route == "/api/audio/delete":
+                return self._json(api_audio_delete(srv, user["id"], book_id))  # type: ignore[arg-type]
+            raise AuthError("未知接口", 404, 0)
+        except AuthError as e:
+            return self._json({"ok": False, "error": e.message, "code": e.code}, e.status)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            return self._json({"ok": False, "error": "请求体不是合法 JSON"}, 400)
+        except Exception as e:  # noqa: BLE001
+            return self._json({"ok": False, "error": f"请求处理失败：{e}"}, 500)
 
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
@@ -1117,6 +1509,30 @@ class BridgeHandler(SimpleHTTPRequestHandler):
                     exists = _book_content_path(srv, user["id"], book_id).is_file()
                     return self._json({"ok": True, "id": book_id, "exists": exists})
                 return self._json(api_sync_book_get(srv, user["id"], book_id))
+            if path == "/api/audio/list":
+                user = self._require_user()
+                qs = parse_qs(parsed.query)
+                return self._json(api_audio_list(srv, user["id"], (qs.get("bookId") or [""])[0].strip()))
+            if path == "/api/audio/ticket":
+                user = self._require_user()
+                qs = parse_qs(parsed.query)
+                try:
+                    i = int((qs.get("i") or ["-1"])[0])
+                except ValueError:
+                    raise AuthError("无效的章节序号", 400, 0)
+                return self._json(api_audio_ticket(srv, user["id"], (qs.get("bookId") or [""])[0].strip(), i,
+                                                   origin=self._public_origin()))
+            if path == "/api/audio/file":
+                qs = parse_qs(parsed.query)
+                f, _i = api_audio_verify(srv, qs)
+                return self._send_audio_file(f, head_only=False)
+            if path == "/api/audio/usage":
+                user = self._require_user()
+                used = _audio_usage(_audio_root(srv, user["id"]))
+                return self._json({"ok": True, "used": used, "quota": AUDIO_QUOTA_BYTES})
+            if path == "/api/audio/queue":
+                user = self._require_user()
+                return self._json(api_audio_queue(srv, user["id"]))
             if path.startswith("/api/library/"):
                 filename = unquote(path[len("/api/library/") :])
                 if not filename or "/" in filename or "\\" in filename or filename in (".", ".."):
@@ -1162,6 +1578,10 @@ class BridgeHandler(SimpleHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         route = parsed.path
+        if route == "/api/audio/upload":
+            return self._handle_audio_upload(parsed)
+        if route in ("/api/audio/manifest", "/api/audio/queue", "/api/audio/queue/remove", "/api/audio/delete"):
+            return self._handle_audio_post(route, parsed)
         if route not in (
             "/api/download",
             "/api/auth/register",

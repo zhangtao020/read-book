@@ -10,12 +10,22 @@ import React, {
 import { Platform } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DEMO_BOOKS, DEMO_RESULTS } from './data/demo';
-import { defaultBridgeBase, health, profile } from './api/bridge';
+import { bridgeBaseCandidates, defaultBridgeBase, downloadBook, health, profile } from './api/bridge';
 import { pullSync, pushSync, uploadBookContent, fetchBookContent, bookContentExists } from './api/sync';
-import { prepareZlibBookDownload, triggerWebFileDownload, webSavePlatform, type DownloadProgress } from './books/download';
+import {
+  chaptersToTxtBytes,
+  mimeForFileName,
+  prepareZlibBookDownload,
+  resolveBookDownloadName,
+  safeFileName,
+  saveOriginalFile,
+  triggerWebFileDownload,
+  webSavePlatform,
+  type DownloadProgress,
+} from './books/download';
 import { loginAccount, registerAccount, logoutAccount, type AuthResult, type AuthUser } from './api/auth';
-import { cacheBookOffline, importBookFile, pickBookFiles } from './books/importer';
-import { hasBookContent, loadBookContent, saveBookContent } from './books/storage';
+import { cacheBookOffline, importBookFile, pickBookFiles, type OfflineDownloadProgress } from './books/importer';
+import { getBookContentBytes, hasBookContent, loadBookContent, saveBookContent } from './books/storage';
 import { DEFAULT_VOICE, normalizeRate, normalizeVoice } from './audio/voices';
 import { clampLineSpacing, LINE_SPACING_DEFAULT } from './reader/prefs';
 import { createFolderLock, normalizeFolderLock } from './folderLock';
@@ -84,6 +94,21 @@ function parseJson<T>(raw: string | null): T | null {
   }
 }
 
+export type OfflineBookStatus = 'queued' | 'downloading' | 'done' | 'error';
+
+export type OfflineBookState = {
+  status: OfflineBookStatus;
+  /** 0-100 */
+  percent?: number;
+  label?: string;
+  loaded?: number;
+  total?: number;
+  /** 已落盘的正文大小（字节） */
+  bytes?: number;
+  error?: string;
+  updatedAt?: number;
+};
+
 type StoreValue = {
   hydrated: boolean;
   authReady: boolean;
@@ -121,7 +146,11 @@ type StoreValue = {
   closeReader: () => void;
   importing: boolean;
   importLocalBooks: () => Promise<void>;
-  cacheShelfOffline: () => Promise<{ total: number; downloaded: number; failed: number; error?: string }>;
+  cacheShelfOffline: (options?: { bookIds?: string[] }) => Promise<{ total: number; downloaded: number; failed: number; error?: string }>;
+  /** 书架离线下载的逐本状态：排队 / 下载中（含百分比）/ 已完成 / 失败 */
+  offlineBookStates: Record<string, OfflineBookState>;
+  /** 是否有离线下载任务正在后台运行 */
+  offlineRunning: boolean;
   /** 各书籍正在进行的下载进度（阶段 + 字节百分比） */
   downloadProgress: Record<string, DownloadProgress>;
   downloadShelfBook: (book: Book) => Promise<{
@@ -137,6 +166,19 @@ type StoreValue = {
     /** 原始文件字节，下载完成后可用于保存到设备 / iOS 系统分享 */
     bytes?: Uint8Array;
     mime?: string;
+  }>;
+  /** 书架单本导出到电脑 / 手机：优先原始文件，拿不到原始文件时用正文导出 TXT */
+  exportShelfBookFile: (book: Book) => Promise<{
+    ok: boolean;
+    error?: string;
+    name?: string;
+    bytes?: Uint8Array;
+    mime?: string;
+    readable?: boolean;
+    cloudPending?: boolean;
+    converted?: boolean;
+    note?: string;
+    autoDownloaded?: boolean;
   }>;
   getBook: (id: string) => Book | null;
   toast: { msg: string; key: number } | null;
@@ -243,6 +285,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [importing, setImporting] = useState(false);
   const [pendingUploads, setPendingUploads] = useState<string[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
+  const [offlineBookStates, setOfflineBookStates] = useState<Record<string, OfflineBookState>>({});
+  const [offlineRunning, setOfflineRunning] = useState(false);
 
   const baseRef = useRef(bridge.base);
   baseRef.current = bridge.base;
@@ -266,6 +310,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const syncingRef = useRef(false);
   const syncDirtyRef = useRef(false);
   const pushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const offlineRunRef = useRef<Promise<{ total: number; downloaded: number; failed: number; error?: string }> | null>(null);
 
   const showToast = useCallback((msg: string) => {
     setToast({ msg, key: Date.now() });
@@ -298,6 +343,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     syncDirtyRef.current = false;
     setLastSyncedAt(null);
     setSyncStatus('idle');
+    setOfflineBookStates({});
+    setOfflineRunning(false);
     AsyncStorage.removeItem(AUTH_KEY).catch(() => {});
   }, []);
 
@@ -552,12 +599,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         if (settings?.legacyMigrated) legacyClaimedRef.current = true;
         const prefsSrc = settings?.prefs || legacy?.prefs;
         if (prefsSrc) setPrefsState(normalizePrefs(prefsSrc));
-        const baseSrc =
+        const persistedBase =
           typeof settings?.base === 'string' && settings.base.trim()
             ? settings.base.trim()
             : legacy && typeof legacy.base === 'string' && legacy.base.trim()
               ? legacy.base.trim()
               : '';
+        // Web / 桌面壳始终使用当前页面同源：桌面壳内置服务会把 /api/auth、/api/sync 转发到云端，
+        // 旧的本地设置（如 http://127.0.0.1:7788）会把网页端带到本机开发桥接的独立账号库里。
+        const canonicalWebBase =
+          Platform.OS === 'web' && typeof location !== 'undefined' && /^https?:/.test(location.protocol)
+            ? defaultBridgeBase()
+            : '';
+        const baseSrc = canonicalWebBase || persistedBase;
         if (baseSrc) {
           baseRef.current = baseSrc;
           setBridge((b) => ({ ...b, base: baseSrc }));
@@ -732,6 +786,33 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (hydrated && authToken) checkBridge(true);
   }, [hydrated, authToken, checkBridge]);
+
+  /* 书源地址自动纠正：开发时页面跑在 Metro 上（/api 不在页面里），登录会拿到非 JSON；
+     启动时探测候选地址（页面同源 / 本机桥接 127.0.0.1:7788），能连通就自动切过去。 */
+  useEffect(() => {
+    if (!hydrated) return;
+    let alive = true;
+    void (async () => {
+      const cur = baseRef.current.trim();
+      if (!cur) return;
+      const h = await health(cur);
+      if (!alive || h.ok) return;
+      for (const cand of bridgeBaseCandidates(cur)) {
+        if (cand === cur) continue;
+        const r = await health(cand);
+        if (!alive) return;
+        if (r.ok) {
+          baseRef.current = cand;
+          setBridge((b) => ({ ...b, base: cand }));
+          showToast(`书源地址已自动切换到 ${cand}`);
+          return;
+        }
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [hydrated, showToast]);
 
   useEffect(() => {
     if (!hydrated || !authToken || bridge.ok) return;
@@ -960,6 +1041,147 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [addDownloadedBook, markDirty, bridge.ok, setBookDownloadProgress]
   );
 
+  /**
+   * 书架单本导出到电脑 / 手机：
+   * - 已缓存或可从书源获取：优先导出原始文件（保留原格式）；书源不可用时用本机正文导出 TXT 兜底；
+   * - 本机导入的书：云端 / 本机没有保留原始二进制，按章节导出 TXT；
+   * - Web 非 iOS 自动触发浏览器下载，iOS 返回 bytes 交给保存面板走系统「存储到文件」。
+   */
+  const exportShelfBookFile = useCallback(
+    async (book: Book) => {
+      const report = (p: DownloadProgress | null) => setBookDownloadProgress(book.id, p);
+      const base = baseRef.current.trim().replace(/\/+$/, '');
+      const auth = authTokenRef.current || undefined;
+      const isLocal = book.id.startsWith('local:') || book.source === 'local';
+
+      const exportTxt = async (chapters: Chapter[], note?: string) => {
+        const bytes = chaptersToTxtBytes(chapters, book.title);
+        const name = `${safeFileName(book.title)}.txt`;
+        report({ stage: 'saving' });
+        let autoDownloaded = false;
+        if (Platform.OS === 'web' && webSavePlatform() !== 'ios') {
+          const r = await saveOriginalFile(name, bytes);
+          if (!r.ok && !r.canceled) return { ok: false, error: r.error || '保存失败' };
+          autoDownloaded = r.ok;
+        }
+        return {
+          ok: true,
+          name,
+          bytes,
+          mime: mimeForFileName(name),
+          readable: true,
+          converted: true,
+          note,
+          autoDownloaded,
+        };
+      };
+
+      const readChapters = async (): Promise<Chapter[] | null> => {
+        const local = await loadBookContent(book.id);
+        if (local && local.length) return local;
+        if (!base) return null;
+        const remote = await fetchBookContent(base, book.id, auth);
+        if (remote && remote.length) {
+          try {
+            await saveBookContent(book.id, remote);
+          } catch {
+            // 导出仍可继续，只是下次还需要重新拉取
+          }
+          return remote;
+        }
+        return null;
+      };
+
+      try {
+        if (book.id.startsWith('demo:')) {
+          return { ok: false, error: '内置样书已下线，请连接书源搜索真实书籍' };
+        }
+
+        if (isLocal) {
+          report({ stage: 'request', label: '正在准备书籍文件…', percent: 10 });
+          const chapters = await readChapters();
+          if (!chapters) {
+            return { ok: false, error: base ? '云端暂无这本书的正文，暂时无法导出' : '当前未连接书源，且本机没有这本书的正文' };
+          }
+          const isTxt = /^txt$/i.test(book.ext || '') || /\.txt$/i.test(book.title || '');
+          const note = isTxt
+            ? '已按本机正文生成 TXT 文件，保留全部章节与段落。'
+            : `原始 ${book.ext || '文件'} 未保存在本机，已将正文导出为 TXT 文件。`;
+          return await exportTxt(chapters, note);
+        }
+
+        const localCached = await hasBookContent(book.id);
+        if (!localCached) {
+          // 首次下载：沿用完整下载流程（存正文、同步云端，非 iOS 浏览器同时触发原始文件下载）
+          const res = await downloadShelfBook(book);
+          if (!res.ok) return res;
+          return {
+            ...res,
+            converted: false,
+            autoDownloaded: Platform.OS === 'web' && webSavePlatform() !== 'ios',
+          };
+        }
+
+        // 已缓存：直接从书源取原始文件，不重复解析整本
+        let sourceError = '';
+        if (base) {
+          report({ stage: 'request', label: '正在获取原始文件…', percent: 12 });
+          const res = await downloadBook(base, book.id);
+          if (res.ok && res.file) {
+            const name = resolveBookDownloadName(book, res);
+            const fileUrl = `${base}${res.file}`;
+            if (Platform.OS === 'web') {
+              if (webSavePlatform() === 'ios') {
+                try {
+                  const resp = await fetch(fileUrl);
+                  if (resp.ok) {
+                    report({ stage: 'downloading', loaded: 0, total: Number(res.size) || 0, percent: 20 });
+                    const bytes = new Uint8Array(await resp.arrayBuffer());
+                    report({ stage: 'saving' });
+                    return { ok: true, name, bytes, mime: mimeForFileName(name), readable: true, autoDownloaded: false };
+                  }
+                  sourceError = '原始文件读取失败';
+                } catch {
+                  sourceError = '原始文件读取失败';
+                }
+              } else {
+                triggerWebFileDownload(base, res.file, name);
+                return { ok: true, name, mime: mimeForFileName(name), readable: true, autoDownloaded: true };
+              }
+            } else {
+              try {
+                const resp = await fetch(fileUrl);
+                if (resp.ok) {
+                  const bytes = new Uint8Array(await resp.arrayBuffer());
+                  return { ok: true, name, bytes, mime: mimeForFileName(name), readable: true, autoDownloaded: false };
+                }
+                sourceError = '原始文件读取失败';
+              } catch {
+                sourceError = '原始文件读取失败';
+              }
+            }
+          } else {
+            sourceError = res.error || '原始文件下载失败';
+          }
+        } else {
+          sourceError = '当前未连接书源';
+        }
+
+        // 书源拿不到原始文件：用本机缓存正文导出 TXT，保证随时能下载一份
+        report({ stage: 'request', label: '正在导出本机正文为 TXT…', percent: 35 });
+        const chapters = await readChapters();
+        if (!chapters) return { ok: false, error: sourceError || '下载失败' };
+        const note = `${sourceError ? `${sourceError}，` : ''}已将本机正文导出为 TXT 文件。`;
+        return await exportTxt(chapters, note);
+      } catch (e) {
+        return { ok: false, error: e instanceof Error ? e.message : '下载失败' };
+      } finally {
+        report(null);
+      }
+    },
+    [downloadShelfBook, setBookDownloadProgress]
+  );
+
   const updateProgress = useCallback(
     (id: string, progress: number, at?: string) => {
       const now = Date.now();
@@ -1158,22 +1380,132 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [markDirty, showToast]);
 
   /* ---------- 离线下载：书架正文全部落本机 ---------- */
-  const cacheShelfOffline = useCallback(async () => {
-    const books = shelfRef.current.filter((b) => !b.id.startsWith('demo:'));
-    let downloaded = 0;
-    let failed = 0;
-    let error = '';
-    for (const b of books) {
-      if (await hasBookContent(b.id)) continue;
-      const res = await cacheBookOffline(b, baseRef.current, authTokenRef.current || undefined);
-      if (res.ok) downloaded += 1;
-      else {
-        failed += 1;
-        if (!error) error = res.error || '';
-      }
-    }
-    return { total: books.length, downloaded, failed, error: error || undefined };
-  }, []);
+  const updateOfflineBookState = useCallback(
+    (id: string, next: Partial<OfflineBookState> | null) => {
+      setOfflineBookStates((prev) => {
+        if (!next) {
+          if (!(id in prev)) return prev;
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        }
+        const cur = prev[id];
+        if (
+          cur &&
+          cur.status === next.status &&
+          cur.percent === next.percent &&
+          cur.label === next.label &&
+          cur.loaded === next.loaded &&
+          cur.total === next.total &&
+          cur.bytes === next.bytes &&
+          cur.error === next.error
+        ) {
+          return prev;
+        }
+        return { ...prev, [id]: { ...cur, ...next, updatedAt: Date.now() } };
+      });
+    },
+    []
+  );
+
+  /**
+   * 把书架书籍的正文离线缓存到本机。
+   * 逐本串行执行，并通过 offlineBookStates 暴露每本书的排队 / 百分比 / 完成 / 失败状态，
+   * 供「本机离线文件」独立页面实时展示；页面关闭后任务仍在后台继续。
+   */
+  const cacheShelfOffline = useCallback(
+    (options?: { bookIds?: string[] }) => {
+      if (offlineRunRef.current) return offlineRunRef.current;
+      const onlyIds = options?.bookIds?.length ? new Set(options.bookIds) : null;
+      const books = shelfRef.current.filter(
+        (b) => !b.id.startsWith('demo:') && (!onlyIds || onlyIds.has(b.id))
+      );
+      const run = (async () => {
+        setOfflineRunning(true);
+        const pending: Book[] = [];
+        for (const b of books) {
+          if (await hasBookContent(b.id)) {
+            const bytes = await getBookContentBytes(b.id);
+            updateOfflineBookState(b.id, {
+              status: 'done',
+              percent: 100,
+              label: '已保存到本机',
+              bytes,
+              error: undefined,
+            });
+          } else {
+            pending.push(b);
+            updateOfflineBookState(b.id, {
+              status: 'queued',
+              percent: 0,
+              label: '排队等待下载…',
+              loaded: undefined,
+              total: undefined,
+              bytes: undefined,
+              error: undefined,
+            });
+          }
+        }
+        let downloaded = 0;
+        let failed = 0;
+        let error = '';
+        for (const b of pending) {
+          updateOfflineBookState(b.id, {
+            status: 'downloading',
+            percent: 3,
+            label: '正在连接云端…',
+            loaded: undefined,
+            total: undefined,
+            error: undefined,
+          });
+          const onProgress = (p: OfflineDownloadProgress) => {
+            updateOfflineBookState(b.id, {
+              status: 'downloading',
+              percent: p.percent,
+              label: p.label,
+              loaded: p.loaded,
+              total: p.total,
+              error: undefined,
+            });
+          };
+          let res: { ok: boolean; error?: string };
+          try {
+            res = await cacheBookOffline(b, baseRef.current, authTokenRef.current || undefined, onProgress);
+          } catch (e) {
+            res = { ok: false, error: e instanceof Error ? e.message : '下载失败' };
+          }
+          if (res.ok) {
+            downloaded += 1;
+            const bytes = await getBookContentBytes(b.id);
+            updateOfflineBookState(b.id, {
+              status: 'done',
+              percent: 100,
+              label: '已保存到本机',
+              loaded: undefined,
+              total: undefined,
+              bytes,
+              error: undefined,
+            });
+          } else {
+            failed += 1;
+            if (!error) error = res.error || '';
+            updateOfflineBookState(b.id, {
+              status: 'error',
+              label: res.error || '下载失败',
+              error: res.error || '下载失败',
+            });
+          }
+        }
+        return { total: books.length, downloaded, failed, error: error || undefined };
+      })();
+      offlineRunRef.current = run;
+      return run.finally(() => {
+        offlineRunRef.current = null;
+        setOfflineRunning(false);
+      });
+    },
+    [updateOfflineBookState]
+  );
 
   const value = useMemo<StoreValue>(
     () => ({
@@ -1213,8 +1545,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      offlineBookStates,
+      offlineRunning,
       downloadProgress,
       downloadShelfBook,
+      exportShelfBookFile,
       getBook,
       toast,
       showToast,
@@ -1255,8 +1590,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       importing,
       importLocalBooks,
       cacheShelfOffline,
+      offlineBookStates,
+      offlineRunning,
       downloadProgress,
       downloadShelfBook,
+      exportShelfBookFile,
       getBook,
       toast,
       showToast,

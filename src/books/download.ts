@@ -58,6 +58,66 @@ function normalizeBookExt(ext: string): string {
   return e;
 }
 
+/** 清理文件名中的系统非法字符，保留可读书名 */
+export function safeFileName(raw: string): string {
+  const cleaned = String(raw || '')
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[. ]+|[. ]+$/g, '')
+    .trim();
+  return (cleaned || '未命名').slice(0, 120);
+}
+
+function basenameOf(p: string | undefined): string {
+  if (!p) return '';
+  const raw = p.split(/[\\/]/).pop() || '';
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+/** 根据桥接返回的文件名 / 路径推断最终下载文件名（保留原始扩展名） */
+export function resolveBookDownloadName(
+  book: Pick<Book, 'title' | 'ext'>,
+  res: { name?: string; path?: string; file?: string }
+): string {
+  const pathName = basenameOf(res.path);
+  const fileUrlName = basenameOf(res.file);
+  const nameWithExt = [res.name || '', pathName, fileUrlName].find((n) => BOOK_FILE_RE.test(n));
+  let name = nameWithExt || res.name || pathName || book.title;
+  if (!BOOK_FILE_RE.test(name)) {
+    const guessed = (fileUrlName.match(BOOK_FILE_RE) || pathName.match(BOOK_FILE_RE) || [])[0];
+    const bookExt = normalizeBookExt(book.ext || '');
+    if (guessed) name = `${name}${guessed.toLowerCase()}`;
+    else if (bookExt) name = `${name}.${bookExt}`;
+  }
+  const extMatch = name.match(/\.[A-Za-z0-9]{1,8}$/);
+  if (extMatch) {
+    const ext = extMatch[0].toLowerCase();
+    return `${safeFileName(name.slice(0, -extMatch[0].length))}${ext}`;
+  }
+  return safeFileName(name);
+}
+
+/** 把已解析章节拼成可读的 TXT 字节（用于没有保留原始文件时的兜底导出） */
+export function chaptersToTxtBytes(chapters: Chapter[], title?: string): Uint8Array {
+  const blocks: string[] = [];
+  for (const c of chapters) {
+    const head = String(c.t || '').trim();
+    const body = (c.ps || [])
+      .map((p) => String(p || '').replace(/\r\n/g, '\n'))
+      .filter((p) => p.trim())
+      .join('\n\n');
+    const block = [head, body].filter(Boolean).join('\n\n');
+    if (block) blocks.push(block);
+  }
+  const bookTitle = String(title || '').trim();
+  const text = `${[bookTitle, ...blocks].filter(Boolean).join('\n\n\n')}\n`;
+  return new TextEncoder().encode(text);
+}
+
 /** 当前 Web 端运行环境，用于提示原始文件实际保存位置 */
 export function webSavePlatform(): 'ios' | 'android' | 'desktop' | 'native' {
   if (Platform.OS !== 'web') return 'native';
@@ -187,25 +247,7 @@ export async function prepareZlibBookDownload(
   const res = await downloadBook(cleanBase, book.id);
   if (!res.ok) return { ok: false, error: res.error || '下载失败' };
 
-  const basename = (p: string | undefined): string => {
-    if (!p) return '';
-    const raw = p.split(/[\\/]/).pop() || '';
-    try {
-      return decodeURIComponent(raw);
-    } catch {
-      return raw;
-    }
-  };
-  const pathName = basename(res.path);
-  const fileUrlName = basename(res.file);
-  const nameWithExt = [res.name || '', pathName, fileUrlName].find((n) => BOOK_FILE_RE.test(n));
-  let name = nameWithExt || res.name || pathName || book.title;
-  if (!BOOK_FILE_RE.test(name)) {
-    const guessed = (fileUrlName.match(BOOK_FILE_RE) || pathName.match(BOOK_FILE_RE) || [])[0];
-    const bookExt = normalizeBookExt(book.ext || '');
-    if (guessed) name = `${name}${guessed.toLowerCase()}`;
-    else if (bookExt) name = `${name}.${bookExt}`;
-  }
+  const name = resolveBookDownloadName(book, res);
   let finalBook: Book = { ...book, source: 'zlib', progress: book.progress ?? 0, at: book.at ?? '' };
   let chapters: Chapter[] = [];
   let rawBytes: Uint8Array | undefined;

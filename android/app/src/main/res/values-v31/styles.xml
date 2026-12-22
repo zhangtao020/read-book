@@ -1,0 +1,8 @@
+<resources>
+  <!-- Android 12+ 系统闪屏（SplashScreen API）：纸色底 + 288dp 透明启动图（中央 72dp Logo，不缩放不变形） -->
+  <style name="Theme.App.SplashScreen" parent="AppTheme">
+    <item name="android:windowSplashScreenBackground">@color/splashscreen_background</item>
+    <item name="android:windowSplashScreenAnimatedIcon">@drawable/splashscreen_logo</item>
+    <item name="android:windowBackground">@drawable/splashscreen_layer</item>
+  </style>
+</resources>

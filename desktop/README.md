@@ -12,8 +12,8 @@
 
 - 书架、偏好、导入的本地书存在 Electron 的用户数据目录（`%APPDATA%/藏卷`），关掉再开还在；zlib 下载的书在 `%APPDATA%/藏卷/library`。
 - 界面由内置静态服务器 `http://127.0.0.1:17888/` 提供（固定端口，保证 localStorage 同源持久化）；若端口被占用会自动顺延。
-- **内置 zlib 书源（v0.8.3 Windows 版）**：`resources/app/zlib/zlib.exe` 随包分发，`/api/*` 由 Electron 主进程直接调用它，无需 Python、无需另开 `zlib-bridge.py`。首次使用在本机终端执行一次 `zlib login --domain <书源域名>`（域名失效时先 `zlib doctor`），登录态与系统里安装的 zlib 共用。下载的书保存在 `%APPDATA%/藏卷/library`。神经语音（edge-tts）不在桌面版内置，听书自动回退系统朗读；如需外部桥接的全部能力，可设置环境变量 `CANGJUAN_BRIDGE=http://127.0.0.1:7788`（此时 /api 全部走外部桥接）。
-- **听书神经语音**：桌面端默认不依赖本机桥接；设置 `CANGJUAN_BRIDGE` 指向已启动的 `zlib-bridge.py`（需 `pip install edge-tts`）即可切换为 Edge 神经语音，否则使用系统朗读回退。
+- **内置 zlib 书源（v0.8.3 Windows 版）**：`resources/app/zlib/zlib.exe` 随包分发，书源相关 `/api/*` 由 Electron 主进程直接调用它，无需 Python、无需另开 `zlib-bridge.py`。首次使用在本机终端执行一次 `zlib login --domain <书源域名>`（域名失效时先 `zlib doctor`），登录态与系统里安装的 zlib 共用。下载的书保存在 `%APPDATA%/藏卷/library`。如需外部桥接的全部能力，可设置环境变量 `CANGJUAN_BRIDGE=http://127.0.0.1:7788`（此时 /api 全部走外部桥接）。
+- **听书神经语音**：内置 zlib 模式下，`/api/voices` 与 `/api/tts` 自动转发到线上同源服务，Windows 桌面版也可直接使用 Edge 神经语音与讯飞超拟人；断网或云端不可用时 `/api/voices` 回退为未启用、`/api/tts` 返回 503，App 自动回退系统朗读。无需安装 Python 或 edge-tts。
 
 ## 目录结构
 
@@ -21,7 +21,7 @@
 desktop/
 ├─ package.json      Electron 入口元信息（main: main.cjs）
 ├─ main.cjs          主进程：单实例锁、窗口（含窗口图标 icon.ico）、静态服务器；默认启用内置 zlib
-├─ server.cjs        纯 Node 标准库静态服务器（+ 可选的外部桥接反向代理）
+├─ server.cjs        纯 Node 标准库静态服务器（内置模式转发线上 TTS；可选外部桥接反向代理）
 ├─ zlib-api.cjs      内置 zlib 接口：/api/health /profile /search /download /voices
 ├─ icon.ico          窗口 / 任务栏图标（7 尺寸，由 scripts/build-icons.py 从品牌母版生成，与 assets/icon.ico 同源）
 ├─ icon.png          512² 透明圆角图标（备用，macOS / Linux 窗口图标）

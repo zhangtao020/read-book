@@ -1,7 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Atmosphere } from '../components/Atmosphere';
 import { BookDetailSheet } from '../components/BookDetailSheet';
+import { DownloadDoneSheet, type DownloadDoneInfo } from '../components/DownloadDoneSheet';
 import { Cover } from '../components/Cover';
 import { EmptyMark } from '../components/EmptyMark';
 import { GlassCircle, GlassPanel } from '../components/Glass';
@@ -157,11 +159,29 @@ function rotateList<T>(list: T[], seed: number): T[] {
 export function SearchScreen() {
   const { bridge, checkBridge, showToast } = useStore();
   const desktop = useIsDesktop();
+  const insets = useSafeAreaInsets();
   const [query, setQuery] = useState('');
   const [chip, setChip] = useState<Chip>('all');
   const [results, setResults] = useState<Book[]>(() => filterDemo('', 'all'));
   const [loading, setLoading] = useState(false);
   const [detail, setDetail] = useState<Book | null>(null);
+  /** 下载完成面板：与书籍详情弹层互斥；详情完全退场后才弹出，任何时刻只存在一个底部弹层 */
+  const [downloadDone, setDownloadDone] = useState<DownloadDoneInfo | null>(null);
+  const doneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
+    },
+    []
+  );
+  const showDownloadDone = (info: DownloadDoneInfo) => {
+    if (doneTimerRef.current) clearTimeout(doneTimerRef.current);
+    doneTimerRef.current = setTimeout(() => {
+      doneTimerRef.current = null;
+      setDownloadDone(info);
+    }, 240);
+  };
+
   /** 推荐种子：用于演示书目轮换与列表动画重建；关键词由洗牌词袋 + 动态候选词挑选 */
   const [recoSeed, setRecoSeed] = useState(() => Math.floor(Math.random() * 100000));
   const [recoSource, setRecoSource] = useState('');
@@ -318,7 +338,11 @@ export function SearchScreen() {
       <Atmosphere mode="quiet" />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, desktop && styles.contentDesk]}
+        contentContainerStyle={[
+          styles.content,
+          desktop && styles.contentDesk,
+          { paddingBottom: (desktop ? 64 : 140) + Math.max(insets.bottom, 0) },
+        ]}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
@@ -488,7 +512,8 @@ export function SearchScreen() {
         <Text style={[styles.hint, desktop && styles.hintDesk]}>{footerNote}</Text>
       </ScrollView>
 
-      <BookDetailSheet book={detail} onClose={() => setDetail(null)} />
+      <BookDetailSheet book={detail} onClose={() => setDetail(null)} onDownloadDone={showDownloadDone} />
+      <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
     </View>
   );
 }

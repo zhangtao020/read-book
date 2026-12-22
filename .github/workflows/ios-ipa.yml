@@ -21,6 +21,10 @@ jobs:
     # 公开仓库使用 GitHub 托管 macOS 跑机不消耗免费额度
     runs-on: macos-latest
     timeout-minutes: 60
+    env:
+      # 线上服务地址不写进公开仓库：在仓库 Settings → Secrets and variables → Actions 配置 Secret BRIDGE_BASE_URL，
+      # 打包时注入并内联进 JS bundle；未配置时原生 App 回退到本机桥接地址（仅模拟器可用）。
+      EXPO_PUBLIC_BRIDGE_BASE: ${{ secrets.BRIDGE_BASE_URL }}
 
     steps:
       - name: Checkout
@@ -62,6 +66,15 @@ jobs:
       - name: Install CocoaPods
         working-directory: ios
         run: pod install --repo-update
+
+      - name: Check bridge base secret
+        shell: bash
+        run: |
+          if [ -z "${EXPO_PUBLIC_BRIDGE_BASE:-}" ]; then
+            echo "::warning::未配置 BRIDGE_BASE_URL Secret，原生 App 将回退到本机桥接地址（真机无法连接线上服务）"
+          else
+            echo "BRIDGE_BASE_URL 已注入（长度 ${#EXPO_PUBLIC_BRIDGE_BASE}）"
+          fi
 
       - name: Archive (unsigned)
         shell: bash

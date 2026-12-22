@@ -142,12 +142,10 @@ def main() -> None:
                 monochrome(fg, FG_SCALE).save(mip / "ic_launcher_monochrome.webp", "WEBP", lossless=True, quality=100, method=6)
             drw = res / f"drawable-{dname}"
             if drw.is_dir():
+                # 288dp 透明启动图：中央 72dp 圆角底板（25%），与 BootSplash 内 Logo 同尺寸同位置；
+                # 透明底由原生主题色 splashscreen_background 透出，避免位图被系统按窗口拉伸变形
                 s = round(288 * k)
-                canvas = Image.new("RGB", (s, s), paper)
-                ts = s // 2
-                t = tile(ts)
-                canvas.paste(t, ((s - ts) // 2, (s - ts) // 2), t)
-                canvas.save(drw / "splashscreen_logo.png", optimize=True)
+                layer_tile(s, 0.25).save(drw / "splashscreen_logo.png", optimize=True)
         print("android res 已同步刷新")
 
     # ---------- 3. 桌面版（Electron 打包目录，存在才刷新） ----------

@@ -17,7 +17,8 @@ import { Cover } from '../components/Cover';
 import { GlassCircle, GlassPanel } from '../components/Glass';
 import { Icon } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
-import { FolderSheet } from '../components/FolderSheet';
+import { FolderScreen } from './FolderScreen';
+import { DownloadDoneSheet, type DownloadDoneInfo } from '../components/DownloadDoneSheet';
 import { EmptyShelfArt } from '../components/EmptyShelfArt';
 import { MAX_WIDTH, colors, fonts, radius, tabular } from '../theme';
 import { useIsDesktop, SIDEBAR_W } from '../layout';
@@ -25,9 +26,13 @@ import { Rise, usePressScale } from '../motion';
 import { useShiftyNumber } from '../anim/useShiftyNumber';
 import { useStore } from '../store';
 import { hasBookContent } from '../books/storage';
+import { downloadStageText } from '../books/downloadStatus';
 import { enterFullscreen, isFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
 import { folderPasswordValid, verifyFolderPassword } from '../folderLock';
 import type { Book, Folder } from '../types';
+
+/** 书架封角下载图标的墨色：半透明奶油白，压在淡墨遮罩上，任何封面底色都能隐约看见又不刺眼 */
+const DL_ICON = 'rgba(255,251,240,0.92)';
 
 /**
  * 书架（纸面 · 编辑式）：
@@ -51,6 +56,8 @@ export function ShelfScreen() {
     showToast,
     bridge,
     readerId,
+    exportShelfBookFile,
+    downloadProgress,
   } = useStore();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -94,6 +101,33 @@ export function ShelfScreen() {
     };
   }, [shelf, readerId]);
   const currentPending = !!current && localReady[current.id] === false;
+  /** 书架单本下载：同一时间只导出一本，完成后用下载完成面板说明文件落点 */
+  const [exportingId, setExportingId] = useState<string | null>(null);
+  const [downloadDone, setDownloadDone] = useState<DownloadDoneInfo | null>(null);
+  const handleExportBook = async (book: Book) => {
+    if (exportingId) return;
+    setExportingId(book.id);
+    try {
+      const res = await exportShelfBookFile(book);
+      if (!res.ok) {
+        showToast(res.error || '下载失败');
+        return;
+      }
+      setLocalReady((prev) => ({ ...prev, [book.id]: true }));
+      setDownloadDone({
+        name: res.name || book.title,
+        bytes: res.bytes,
+        readable: res.readable !== false,
+        cloudPending: res.cloudPending,
+        converted: res.converted,
+        note: res.note,
+      });
+    } catch (e) {
+      showToast(e instanceof Error ? e.message : '下载失败');
+    } finally {
+      setExportingId(null);
+    }
+  };
 
   // 手机三列；桌面按内容宽度取 4 / 5 列
   const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 3;
@@ -298,7 +332,11 @@ export function ShelfScreen() {
       <Atmosphere mode="scenic" />
       <ScrollView
         style={{ flex: 1 }}
-        contentContainerStyle={[styles.content, desktop && styles.contentDesk]}
+        contentContainerStyle={[
+          styles.content,
+          desktop && styles.contentDesk,
+          { paddingBottom: (desktop ? 64 : 140) + Math.max(insets.bottom, 0) },
+        ]}
         showsVerticalScrollIndicator={false}
       >
         {desktop ? (
@@ -463,6 +501,9 @@ export function ShelfScreen() {
                     index={i}
                     desktop={desktop}
                     pendingDownload={localReady[b.id] === false}
+                    busy={exportingId === b.id || !!downloadProgress[b.id]}
+                    busyLabel={downloadStageText(downloadProgress[b.id])}
+                    onDownload={() => void handleExportBook(b)}
                     onOpen={() => openBook(b.id)}
                   />
                 ))}
@@ -621,8 +662,8 @@ export function ShelfScreen() {
         </View>
       </Sheet>
 
-      {/* 文件夹详情弹层 */}
-      <FolderSheet
+      {/* 文件夹详情：独立全屏页面 */}
+      <FolderScreen
         visible={!!activeFolder}
         folder={activeFolder}
         books={shelf}
@@ -645,7 +686,15 @@ export function ShelfScreen() {
           setActiveFolderId(null);
           openBook(id);
         }}
+        onDownloadBook={(b) => {
+          // 先收起文件夹弹层，避免与下载完成面板叠两个 Modal
+          setActiveFolderId(null);
+          void handleExportBook(b);
+        }}
+        busyBookId={exportingId}
       />
+
+      <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
     </View>
   );
 }
@@ -657,14 +706,20 @@ function ShelfBook({
   index,
   desktop,
   pendingDownload,
+  busy,
+  busyLabel,
   onOpen,
+  onDownload,
 }: {
   book: Book;
   width: number;
   index: number;
   desktop?: boolean;
   pendingDownload?: boolean;
+  busy?: boolean;
+  busyLabel?: string;
   onOpen: () => void;
+  onDownload: () => void;
 }) {
   const { scale, onPressIn, onPressOut } = usePressScale(0.95);
   const p = Math.max(0, Math.min(100, book.progress ?? 0));
@@ -708,12 +763,47 @@ function ShelfBook({
             )}
           </View>
         </Pressable>
+        {/* 单本下载入口：弱化成封角上的一枚半透明小图标，只做提示不抢封面；与打开阅读的点击区域分开，避免误触 */}
+        <Pressable
+          testID={`shelf-download-${book.id}`}
+          onPress={onDownload}
+          disabled={busy}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={busy ? busyLabel || `正在下载 ${book.title}` : `下载 ${book.title} 到本机`}
+          style={({ pressed }) => [
+            styles.bookDlBtn,
+            busy && styles.bookDlBtnBusy,
+            pressed && !busy && { opacity: 1, transform: [{ scale: 0.92 }] },
+          ]}
+        >
+          {busy ? (
+            <ActivityIndicator size="small" color={DL_ICON} />
+          ) : (
+            <Icon name="download" size={12} color={DL_ICON} strokeWidth={1.8} />
+          )}
+        </Pressable>
       </Animated.View>
     </Rise>
   );
 }
 
 const styles = StyleSheet.create({
+  /* 单本下载入口：封角内侧的低对比小圆点 —— 只留一层淡墨遮罩，不描边、不投影、不悬浮出封面，静置时再降一点透明度 */
+  bookDlBtn: {
+    position: 'absolute',
+    top: 6,
+    right: 6,
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    zIndex: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: 'rgba(26,25,22,0.3)',
+    opacity: 0.8,
+  },
+  bookDlBtnBusy: { opacity: 1, backgroundColor: 'rgba(26,25,22,0.5)' },
   itemPending: { flexDirection: 'row', alignItems: 'center', gap: 4, height: 18 },
   itemPendingTxt: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 18, color: colors.tint },
   content: { paddingBottom: 140 },

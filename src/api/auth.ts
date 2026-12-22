@@ -22,7 +22,11 @@ async function request<T>(url: string, init?: RequestInit, timeoutMs = 12000): P
     try {
       json = JSON.parse(text);
     } catch {
-      return { ok: false, status: res.status, error: '账号服务返回了非 JSON 内容' };
+      return {
+        ok: false,
+        status: res.status,
+        error: '账号服务返回了非 JSON 内容，请确认书源地址指向本机桥接（127.0.0.1:7788）',
+      };
     }
     const data = json as T & { ok?: boolean; token?: string; user?: AuthUser; error?: string };
     if (!res.ok || !data?.ok) {

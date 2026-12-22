@@ -38,11 +38,15 @@ async function fs(): Promise<FsModule> {
   return fsPromise;
 }
 
+function nativeContentFileName(id: string): string {
+  return `${id.replace(/[^A-Za-z0-9_.-]/g, '_')}.json`;
+}
+
 async function nativeFile(id: string) {
   const { File, Paths, Directory } = await fs();
   const dir = new Directory(Paths.document, DIR_NAME);
   if (!dir.exists) dir.create({ intermediates: true });
-  return new File(dir, `${id.replace(/[^A-Za-z0-9_.-]/g, '_')}.json`);
+  return new File(dir, nativeContentFileName(id));
 }
 
 function readLegacyWeb(id: string): string | null {
@@ -175,10 +179,35 @@ export async function getBookContentBytes(id: string): Promise<number> {
 
 /** 离线正文的存放位置说明（Web / 原生不同，供「本机文件目录」展示） */
 export function offlineDirHint(): string {
-  if (Platform.OS === 'web') return '浏览器本地存储 · IndexedDB「cangjuan」/ cangjuan-books';
+  if (Platform.OS === 'web') {
+    let origin = '';
+    try {
+      if (typeof location !== 'undefined' && location.origin) origin = location.origin;
+    } catch {
+      // 忽略
+    }
+    return `${origin ? `${origin} · ` : ''}IndexedDB「cangjuan」/ cangjuan-books（浏览器本地存储，非系统文件夹）`;
+  }
   if (Platform.OS === 'ios') return '本机文件 App · 藏卷 / cangjuan-books';
   if (Platform.OS === 'android') return '本机存储 · Android/data · cangjuan-books';
   return '本机文档目录 · cangjuan-books';
+}
+
+/** 单本书离线正文的具体存放位置（供「本机离线文件」下载页逐本展示） */
+export function bookOfflineLocation(id: string): string {
+  if (Platform.OS === 'web') {
+    let origin = '';
+    try {
+      if (typeof location !== 'undefined' && location.origin) origin = location.origin;
+    } catch {
+      // 忽略
+    }
+    return `${origin ? `${origin} · ` : ''}IndexedDB「cangjuan」/ cangjuan-books / ${id}`;
+  }
+  const fileName = nativeContentFileName(id);
+  if (Platform.OS === 'ios') return `「文件」App · 藏卷 / cangjuan-books / ${fileName}`;
+  if (Platform.OS === 'android') return `本机存储 · Android/data/…/cangjuan-books / ${fileName}`;
+  return `本机文档目录 · cangjuan-books / ${fileName}`;
 }
 
 export async function removeBookContent(id: string): Promise<void> {

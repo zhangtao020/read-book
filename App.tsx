@@ -5,6 +5,8 @@ import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-cont
 import { StoreProvider, useStore } from './src/store';
 import { listenSession } from './src/audio/listenSession';
 import { ListenMiniBar } from './src/components/ListenMiniBar';
+import { onlineAudioSession } from './src/audio/onlineSession';
+import { OnlineAudioMiniBar } from './src/components/OnlineAudioMiniBar';
 import { BootSplash } from './src/components/BootSplash';
 import { TabBar } from './src/components/TabBar';
 import { PullToRefresh } from './src/components/PullToRefresh';
@@ -53,9 +55,26 @@ function Shell() {
     (sessionSnap.phase === 'loading' || sessionSnap.phase === 'playing' || sessionSnap.phase === 'paused');
   const listenBarBottom = desktop ? 20 : Math.max(insets.bottom, 8) + 12 + 62 + 8;
 
+  /* 在线听书：独立播放线程，离开阅读器也继续播，这里只放一条控制条 */
+  const onlineSnap = useSyncExternalStore(
+    onlineAudioSession.subscribe,
+    onlineAudioSession.getSnapshot,
+    onlineAudioSession.getSnapshot
+  );
+  const onlineActive =
+    Platform.OS !== 'web' &&
+    !!authUser &&
+    !readerId &&
+    !!onlineSnap &&
+    (onlineSnap.phase === 'loading' || onlineSnap.phase === 'playing' || onlineSnap.phase === 'paused');
+  const onlineBarBottom = showListenBar ? listenBarBottom + 64 : listenBarBottom;
+
   /* 退出登录时停掉后台听书，避免记到上一个账号头上 */
   useEffect(() => {
-    if (authReady && !authUser) listenSession.stop();
+    if (authReady && !authUser) {
+      listenSession.stop();
+      onlineAudioSession.stop();
+    }
   }, [authReady, authUser]);
 
   /* 全局墨水屏模式：Web 端给根节点加灰阶滤镜；所有端再由 InkGrain 覆盖一层纸张颗粒 */
@@ -134,6 +153,14 @@ function Shell() {
             <ToastHost />
           </>
         )}
+        {onlineActive && onlineSnap ? (
+          <OnlineAudioMiniBar
+            snap={onlineSnap}
+            bottom={onlineBarBottom}
+            desktop={desktop}
+            onOpen={() => openReader(onlineSnap.bookId)}
+          />
+        ) : null}
         {showListenBar && sessionSnap ? (
           <ListenMiniBar
             snap={sessionSnap}
