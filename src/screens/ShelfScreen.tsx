@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -17,10 +17,18 @@ import { Cover } from '../components/Cover';
 import { GlassCircle, GlassPanel } from '../components/Glass';
 import { Icon } from '../components/Icon';
 import { Sheet } from '../components/Sheet';
+import { BookActionsSheet } from '../components/BookActionsSheet';
 import { FolderScreen } from './FolderScreen';
+import { ShelfEditorial } from './ShelfEditorial';
+import { useShelfVariant } from '../shelfVariant';
+import { FloatingAudioButton } from '../components/FloatingAudioButton';
 import { DownloadDoneSheet, type DownloadDoneInfo } from '../components/DownloadDoneSheet';
+import { onlineAudioSession } from '../audio/onlineSession';
+import { listenSession } from '../audio/listenSession';
+import { loadHideTitles, parseSessionBookId } from '../audio/listenLibrary';
 import { EmptyShelfArt } from '../components/EmptyShelfArt';
-import { MAX_WIDTH, colors, fonts, radius, tabular } from '../theme';
+import { MAX_WIDTH, colors, fonts, radius, shelfSpace, tabular } from '../theme';
+import { editorialColors } from '../editorialTheme';
 import { useIsDesktop, SIDEBAR_W } from '../layout';
 import { Rise, usePressScale } from '../motion';
 import { useShiftyNumber } from '../anim/useShiftyNumber';
@@ -45,6 +53,7 @@ export function ShelfScreen() {
     folders,
     openReader,
     setTab,
+    setListenNovelId,
     importing,
     importLocalBooks,
     createFolder,
@@ -58,11 +67,15 @@ export function ShelfScreen() {
     readerId,
     exportShelfBookFile,
     downloadProgress,
+    getBook,
   } = useStore();
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const desktop = useIsDesktop();
   const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, 1120) : Math.min(width, MAX_WIDTH);
+  /** 书架首页 A/B：偶数日新版（编辑式纸面），奇数日经典版 */
+  const shelfVariant = useShelfVariant();
+  const editorial = shelfVariant === 'editorial';
 
   /** 仅出现在已加锁文件夹里的书不参与「继续阅读」，避免绕过文件夹密码直接打开 */
   const unlockedBookIds = new Set(folders.filter((f) => !f.lock).flatMap((f) => f.bookIds));
@@ -150,16 +163,109 @@ export function ShelfScreen() {
 
   /* 文件夹弹层与新建弹窗 */
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
+  /** 长按书籍封面：打开改名 / 删除操作菜单 */
+  const [actionsTarget, setActionsTarget] = useState<{ book: Book; step: 'menu' | 'delete' } | null>(null);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [folderName, setFolderName] = useState('');
   const [newFolderLock, setNewFolderLock] = useState(false);
   const [newFolderPwd, setNewFolderPwd] = useState('');
   const [newFolderPwd2, setNewFolderPwd2] = useState('');
-  /* 打开已加锁文件夹前的密码弹窗 */
-  const [unlockTarget, setUnlockTarget] = useState<Folder | null>(null);
+  /* 打开已加锁文件夹 / 阅读加锁书籍前的密码弹窗 */
+  const [unlockIntent, setUnlockIntent] = useState<{
+    folder: Folder;
+    next: { kind: 'folder' } | { kind: 'reader'; bookId: string };
+  } | null>(null);
   const [unlockPwd, setUnlockPwd] = useState('');
   const [unlockErr, setUnlockErr] = useState('');
+  const unlockTarget = unlockIntent?.folder ?? null;
+  /** 退出动画期间 unlockIntent 已清空，用快照保留弹窗文案，避免闪出 undefined / 空值 */
+  const [unlockCopy, setUnlockCopy] = useState({ reader: false, folderName: '', bookTitle: '' });
+
+  /* 首页后台音频快捷入口：在线听书（听书 Tab / 阅读器内在线听书）或本机朗读任一生效时显示 */
+  const onlineSnap = useSyncExternalStore(
+    onlineAudioSession.subscribe,
+    onlineAudioSession.getSnapshot,
+    onlineAudioSession.getSnapshot
+  );
+  const listenSnap = useSyncExternalStore(
+    listenSession.subscribe,
+    listenSession.getSnapshot,
+    listenSession.getSnapshot
+  );
+  /** 听书 Tab 的「隐藏全部书名」同步到首页，避免快捷入口泄露书名 */
+  const [hideListenTitles, setHideListenTitles] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    void loadHideTitles().then((v) => {
+      if (alive) setHideListenTitles(v);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+  const onlineBgActive =
+    !!onlineSnap &&
+    (onlineSnap.phase === 'loading' || onlineSnap.phase === 'playing' || onlineSnap.phase === 'paused');
+  const listenBgActive =
+    !!listenSnap &&
+    (listenSnap.phase === 'loading' || listenSnap.phase === 'playing' || listenSnap.phase === 'paused');
+  const onlineSessionNovelId = onlineBgActive ? parseSessionBookId(onlineSnap!.bookId) : null;
+  const bgAudio = onlineBgActive
+    ? {
+        /** online-novel：听书 Tab 的在线小说；online-reader：阅读器内嵌的在线听书；read-aloud：本机朗读 */
+        kind: (onlineSessionNovelId != null ? 'online-novel' : 'online-reader') as
+          | 'online-novel'
+          | 'online-reader',
+        bookId: onlineSnap!.bookId,
+        novelId: onlineSessionNovelId,
+        title: onlineSnap!.bookTitle,
+        chapterTitle: onlineSnap!.chapterTitle || onlineSnap!.title,
+        index: onlineSnap!.index,
+        total: onlineSnap!.total,
+        playing: onlineSnap!.phase === 'playing',
+        paused: onlineSnap!.phase === 'paused',
+        loading: onlineSnap!.phase === 'loading',
+      }
+    : listenBgActive
+      ? {
+          kind: 'read-aloud' as const,
+          bookId: listenSnap!.bookId,
+          novelId: null as number | null,
+          title: listenSnap!.bookTitle,
+          chapterTitle: listenSnap!.chapterTitle,
+          index: listenSnap!.chapterIndex,
+          total: listenSnap!.chapterCount,
+          playing: listenSnap!.phase === 'playing',
+          paused: listenSnap!.phase === 'paused',
+          loading: listenSnap!.phase === 'loading',
+        }
+      : null;
+  const bgBook = bgAudio && bgAudio.kind !== 'online-novel' ? getBook(bgAudio.bookId) : null;
+  const bgBookLocked = !!bgBook && lockedBookIds.has(bgBook.id);
+  /** 听书 Tab 的在线小说不依赖本地书架；其余会话必须能在书架找到书才显示入口 */
+  const bgAudioEntryVisible = !!bgAudio && (bgAudio.kind === 'online-novel' || !!bgBook);
+  const bgAudioStatus = bgAudio?.loading ? '准备中' : bgAudio?.paused ? '已暂停' : bgAudio?.kind === 'read-aloud' ? '正在朗读' : '正在播放';
+  let bgAudioTitle = '';
+  let bgAudioSubtitle = '';
+  if (bgAudio && bgAudioEntryVisible) {
+    if (bgAudio.kind === 'online-novel') {
+      bgAudioTitle = hideListenTitles ? '在线听书' : bgAudio.title || '在线听书';
+      bgAudioSubtitle = `${bgAudioStatus} · 第 ${bgAudio.index + 1}/${bgAudio.total} 集`;
+    } else if (bgBook) {
+      bgAudioTitle = bgBookLocked ? `${bgAudioStatus} · 已加锁` : bgBook.title;
+      if (bgAudio.kind === 'online-reader') {
+        bgAudioSubtitle = bgBookLocked
+          ? '点击输入密码继续收听'
+          : `${bgAudioStatus} · 在线听书 · 第 ${bgAudio.index + 1}/${bgAudio.total} 集`;
+      } else {
+        bgAudioSubtitle = bgBookLocked
+          ? '点击输入密码继续朗读'
+          : `${bgAudioStatus} · ${bgAudio.chapterTitle || '点击返回阅读'}`;
+      }
+    }
+  }
   const activeFolder = folders.find((f) => f.id === activeFolderId) || null;
+  const unlockForReader = unlockCopy.reader;
   /** 已经收进任意文件夹的书籍 id：书架下方「全部书籍」只展示未归档的 */
   const filedIds = new Set(folders.flatMap((f) => f.bookIds));
   const looseBooks = shelf.filter((b) => !filedIds.has(b.id));
@@ -232,19 +338,20 @@ export function ShelfScreen() {
       setActiveFolderId(folder.id);
       return;
     }
-    setUnlockTarget(folder);
     setUnlockPwd('');
     setUnlockErr('');
+    setUnlockCopy({ reader: false, folderName: folder.name, bookTitle: '' });
+    setUnlockIntent({ folder, next: { kind: 'folder' } });
   };
 
   const closeUnlock = () => {
-    setUnlockTarget(null);
+    setUnlockIntent(null);
     setUnlockPwd('');
     setUnlockErr('');
   };
 
   const submitUnlock = () => {
-    if (!unlockTarget) return;
+    if (!unlockTarget || !unlockIntent) return;
     if (!unlockPwd) {
       setUnlockErr('请输入密码');
       return;
@@ -253,9 +360,42 @@ export function ShelfScreen() {
       setUnlockErr('密码不正确，请重试');
       return;
     }
-    const id = unlockTarget.id;
+    const intent = unlockIntent;
     closeUnlock();
-    setActiveFolderId(id);
+    if (intent.next.kind === 'reader') {
+      const book = getBook(intent.next.bookId);
+      if (book) openBook(book.id);
+      else showToast('这本书已不在书架');
+      return;
+    }
+    setActiveFolderId(intent.folder.id);
+  };
+
+  /** 首页后台音频快捷入口：听书 Tab 在线小说 → 打开对应有声书章节页；其余 → 进入对应书籍阅读页；
+   *  在加锁文件夹里的书先验证密码，不直接绕过锁进入 */
+  const openBackgroundAudio = () => {
+    if (!bgAudio) return;
+    if (bgAudio.kind === 'online-novel' && bgAudio.novelId != null) {
+      setActiveFolderId(null);
+      setListenNovelId(bgAudio.novelId);
+      setTab('listen');
+      return;
+    }
+    if (!bgBook) {
+      showToast('正在播放的书已不在书架');
+      return;
+    }
+    if (bgBookLocked) {
+      const lockedFolder = folders.find((f) => f.lock && f.bookIds.includes(bgBook.id));
+      if (lockedFolder) {
+        setUnlockPwd('');
+        setUnlockErr('');
+        setUnlockCopy({ reader: true, folderName: lockedFolder.name, bookTitle: bgBook.title });
+        setUnlockIntent({ folder: lockedFolder, next: { kind: 'reader', bookId: bgBook.id } });
+        return;
+      }
+    }
+    openBook(bgBook.id);
   };
 
   const heroBlock = current ? (
@@ -328,8 +468,44 @@ export function ShelfScreen() {
   ) : null;
 
   return (
-    <View style={{ flex: 1 }}>
-      <Atmosphere mode="scenic" />
+    <View style={{ flex: 1, backgroundColor: editorial ? editorialColors.paper : undefined }}>
+      {editorial ? null : <Atmosphere mode="scenic" />}
+      {editorial ? (
+        <ShelfEditorial
+          shelf={shelf}
+          folders={folders}
+          visibleBooks={openShelf}
+          current={current}
+          pct={pct}
+          started={started}
+          currentPending={currentPending}
+          done={done}
+          bridgeOk={bridge.ok}
+          desktop={desktop}
+          layoutWidth={layoutWidth}
+          insetsTop={insets.top}
+          insetsBottom={insets.bottom}
+          fullscreen={fullscreen}
+          importing={importing}
+          localReady={localReady}
+          exportingId={exportingId}
+          downloadProgress={downloadProgress}
+          onFullscreen={() => void onFullscreenPress()}
+          onImport={() => void importLocalBooks()}
+          onSearch={() => setTab('search')}
+          onOpenBook={openBook}
+          onOpenCurrent={() => {
+            if (current) openBook(current.id);
+          }}
+          onNewFolder={() => {
+            resetNewFolderForm();
+            setNewFolderOpen(true);
+          }}
+          onOpenFolder={openFolder}
+          onDownload={(b) => void handleExportBook(b)}
+          onBookActions={(b) => setActionsTarget({ book: b, step: 'menu' })}
+        />
+      ) : (
       <ScrollView
         style={{ flex: 1 }}
         contentContainerStyle={[
@@ -465,10 +641,14 @@ export function ShelfScreen() {
                       </View>
                     ) : null}
                   </View>
-                  <Text style={styles.folderCardName} numberOfLines={1}>
-                    {f.name}
-                  </Text>
-                  <Text style={styles.folderCardCount}>{f.lock ? '已加锁' : `${f.bookIds.length} 本`}</Text>
+                  <View style={styles.folderCardBody}>
+                    <Text style={styles.folderCardName} numberOfLines={1}>
+                      {f.name}
+                    </Text>
+                    <Text style={styles.folderCardCount} numberOfLines={1}>
+                      {f.lock ? '已加锁' : `${f.bookIds.length} 本`}
+                    </Text>
+                  </View>
                 </Pressable>
               ))}
             </ScrollView>
@@ -492,7 +672,7 @@ export function ShelfScreen() {
             </GlassPanel>
           ) : (
             <GlassPanel r={radius.panel} style={desktop ? styles.bookPanelDesk : styles.bookPanel}>
-              <View style={[styles.grid, desktop && { columnGap: gap, rowGap: 26 }]}>
+              <View style={[styles.grid, desktop && { columnGap: gap, rowGap: 24 }]}>
                 {looseBooks.map((b, i) => (
                   <ShelfBook
                     key={b.id}
@@ -505,6 +685,7 @@ export function ShelfScreen() {
                     busyLabel={downloadStageText(downloadProgress[b.id])}
                     onDownload={() => void handleExportBook(b)}
                     onOpen={() => openBook(b.id)}
+                    onActions={() => setActionsTarget({ book: b, step: 'menu' })}
                   />
                 ))}
               </View>
@@ -518,6 +699,7 @@ export function ShelfScreen() {
             : '点右上角导入本机书籍 · EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF · 连接书源后书架、文件夹与阅读进度会自动同步到云端'}
         </Text>
       </ScrollView>
+      )}
 
       {/* 新建文件夹弹窗 */}
       <Sheet visible={newFolderOpen} onClose={closeNewFolder}>
@@ -616,9 +798,11 @@ export function ShelfScreen() {
               <Icon name="lock" size={20} color={colors.tint} />
             </View>
             <View style={{ flex: 1, minWidth: 0 }}>
-              <Text style={styles.sheetTitle}>文件夹已加锁</Text>
+              <Text style={styles.sheetTitle}>{unlockForReader ? '文件已加密' : '文件夹已加锁'}</Text>
               <Text style={styles.sheetSub} numberOfLines={1}>
-                输入密码打开「{unlockTarget?.name}」
+                {unlockForReader
+                  ? `输入密码阅读《${unlockCopy.bookTitle || '这本书'}》`
+                  : `输入密码打开「${unlockCopy.folderName}」`}
               </Text>
             </View>
           </View>
@@ -629,7 +813,7 @@ export function ShelfScreen() {
               setUnlockPwd(v);
               if (unlockErr) setUnlockErr('');
             }}
-            placeholder="输入文件夹密码"
+            placeholder={unlockForReader ? '输入密码' : '输入文件夹密码'}
             placeholderTextColor={colors.ink3}
             secureTextEntry
             autoFocus
@@ -656,7 +840,7 @@ export function ShelfScreen() {
               style={[styles.createBtn, { flex: 1 }, !unlockPwd && { opacity: 0.4 }]}
               accessibilityRole="button"
             >
-              <Text style={styles.createTxt}>打开</Text>
+              <Text style={styles.createTxt}>{unlockForReader ? '开始阅读' : '打开'}</Text>
             </Pressable>
           </View>
         </View>
@@ -691,10 +875,46 @@ export function ShelfScreen() {
           setActiveFolderId(null);
           void handleExportBook(b);
         }}
+        onRequestDeleteBook={(b) => {
+          // 先收起文件夹全屏页，再打开删除确认，避免 iOS 上两个 Modal 叠层冲突
+          setActiveFolderId(null);
+          setTimeout(() => setActionsTarget({ book: b, step: 'delete' }), 260);
+        }}
         busyBookId={exportingId}
       />
 
+      {/* 首页后台音频快捷入口：有后台播放 / 暂停的音频时出现，点击回到对应阅读或听书页面 */}
+      {!readerId && bgAudio && bgAudioEntryVisible ? (
+        <View
+          pointerEvents="box-none"
+          style={desktop ? styles.audioFloatLayerDesk : [styles.audioFloatLayer, { bottom: Math.max(insets.bottom, 8) + 86 }]}
+        >
+          <FloatingAudioButton
+            playing={bgAudio.playing}
+            paused={bgAudio.paused}
+            onPress={openBackgroundAudio}
+            testID="home-audio-float"
+            title={bgAudioTitle}
+            subtitle={bgAudioSubtitle}
+            accessibilityLabel={
+              bgAudio.kind === 'online-novel'
+                ? hideListenTitles
+                  ? `${bgAudioStatus}，点击返回听书`
+                  : `《${bgAudioTitle}》${bgAudioStatus}，点击返回听书`
+                : bgBookLocked
+                  ? '后台有音频播放，点击输入密码开始阅读'
+                  : `《${bgAudioTitle}》${bgAudioStatus}，点击返回阅读`
+            }
+          />
+        </View>
+      ) : null}
+
       <DownloadDoneSheet visible={!!downloadDone} info={downloadDone} onClose={() => setDownloadDone(null)} />
+      <BookActionsSheet
+        book={actionsTarget?.book ?? null}
+        initialStep={actionsTarget?.step ?? 'menu'}
+        onClose={() => setActionsTarget(null)}
+      />
     </View>
   );
 }
@@ -710,6 +930,7 @@ function ShelfBook({
   busyLabel,
   onOpen,
   onDownload,
+  onActions,
 }: {
   book: Book;
   width: number;
@@ -720,6 +941,7 @@ function ShelfBook({
   busyLabel?: string;
   onOpen: () => void;
   onDownload: () => void;
+  onActions: () => void;
 }) {
   const { scale, onPressIn, onPressOut } = usePressScale(0.95);
   const p = Math.max(0, Math.min(100, book.progress ?? 0));
@@ -730,18 +952,19 @@ function ShelfBook({
     <Rise delay={Math.min(index, 6) * 36} distance={8} style={{ width }}>
       <Animated.View style={{ width, transform: [{ scale }] }}>
         <Pressable
+          testID={`shelf-book-${book.id}`}
           onPress={onOpen}
+          onLongPress={onActions}
+          delayLongPress={420}
           onPressIn={onPressIn}
           onPressOut={onPressOut}
           accessibilityRole="button"
           accessibilityLabel={`${book.title}，${book.author}`}
+          accessibilityHint="长按可修改书名或删除书籍"
           style={{ flex: 1 }}
         >
           <Cover book={book} size={desktop ? 'md' : 'sm'} width={width} />
-          {/* 标题固定两行高度、作者一行、底部进度行等高，保证同排书籍信息对齐 */}
-          <Text style={[styles.itemTitle, desktop && styles.itemTitleDesk]} numberOfLines={2}>
-            {book.title}
-          </Text>
+          {/* 封面已自带书名，下方只保留作者与进度，避免重复并压紧书格 */}
           <Text style={styles.itemAuthor} numberOfLines={1}>
             {book.author}
           </Text>
@@ -876,8 +1099,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  hero: { paddingHorizontal: 20, marginTop: 18 },
-  heroDesk: { paddingHorizontal: 0, marginTop: 36 },
+  hero: { paddingHorizontal: 20, marginTop: shelfSpace.module },
+  heroDesk: { paddingHorizontal: 0, marginTop: shelfSpace.moduleDesk },
   /* 手机卡片必须有内边距：GlassPanel 的 panel 自带 overflow hidden，无 padding 会让封面与百分比贴边裁切 */
   heroCard: { maxWidth: 760, padding: 16 },
   heroCardDesk: { maxWidth: 760, padding: 24 },
@@ -968,14 +1191,18 @@ const styles = StyleSheet.create({
 
   folderHead: {
     paddingHorizontal: 20,
-    marginTop: 24,
-    marginBottom: 8,
+    marginTop: shelfSpace.module,
+    marginBottom: shelfSpace.head,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     gap: 10,
   },
-  folderHeadDesk: { paddingHorizontal: 0, marginTop: 36, marginBottom: 12 },
+  folderHeadDesk: {
+    paddingHorizontal: 0,
+    marginTop: shelfSpace.moduleDesk,
+    marginBottom: shelfSpace.headDesk,
+  },
   folderHeadLabel: { paddingHorizontal: 0, marginTop: 0, marginBottom: 0 },
   newFolderBtn: {
     flexDirection: 'row',
@@ -1019,19 +1246,33 @@ const styles = StyleSheet.create({
   folderEmptySub: { fontFamily: fonts.sans, fontSize: 12.5, color: colors.ink2, marginTop: 2 },
   folderRow: { paddingHorizontal: 20, gap: 10, paddingBottom: 2 },
   folderCard: {
-    width: 124,
-    padding: 12,
+    minWidth: 118,
+    maxWidth: 196,
+    minHeight: 64,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
     borderRadius: radius.panel,
     backgroundColor: colors.glass,
     borderWidth: 1,
     borderColor: colors.hairline,
-    gap: 6,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 9,
   },
   folderCardIcon: {
     width: 38,
     height: 38,
     borderRadius: 11,
     backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexShrink: 0,
+  },
+  folderCardBody: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: 120,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -1048,8 +1289,22 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  folderCardName: { fontFamily: fonts.sans, fontSize: 14.5, fontWeight: '700', color: colors.ink, marginTop: 2 },
-  folderCardCount: { fontFamily: fonts.sans, fontSize: 12, color: colors.ink2 },
+  folderCardName: {
+    fontFamily: fonts.sans,
+    fontSize: 14.5,
+    lineHeight: 19,
+    fontWeight: '700',
+    color: colors.ink,
+    textAlign: 'center',
+  },
+  folderCardCount: {
+    fontFamily: fonts.sans,
+    fontSize: 12,
+    lineHeight: 16,
+    color: colors.ink2,
+    marginTop: 2,
+    textAlign: 'center',
+  },
   folderAddCard: {
     width: 72,
     borderRadius: radius.panel,
@@ -1070,13 +1325,13 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: colors.ink2,
     paddingHorizontal: 20,
-    marginTop: 24,
-    marginBottom: 8,
+    marginTop: shelfSpace.module,
+    marginBottom: shelfSpace.head,
   },
   sectionLabelDesk: {
     paddingHorizontal: 0,
-    marginTop: 40,
-    marginBottom: 12,
+    marginTop: shelfSpace.moduleDesk,
+    marginBottom: shelfSpace.headDesk,
   },
   bookPanel: { marginHorizontal: 16, padding: 16 },
   bookPanelDesk: { marginHorizontal: 0, padding: 24 },
@@ -1113,22 +1368,12 @@ const styles = StyleSheet.create({
     columnGap: 12,
     rowGap: 18,
   },
-  itemTitle: {
-    fontFamily: fonts.sans,
-    fontSize: 15,
-    lineHeight: 20,
-    fontWeight: '500',
-    color: colors.ink,
-    marginTop: 8,
-    minHeight: 40,
-  },
-  itemTitleDesk: { fontSize: 16, lineHeight: 22, marginTop: 10, minHeight: 44 },
   itemAuthor: {
     fontFamily: fonts.sans,
     fontSize: 13,
     lineHeight: 18,
     color: colors.ink2,
-    marginTop: 2,
+    marginTop: 8,
   },
   itemFooter: {
     flexDirection: 'row',
@@ -1164,13 +1409,13 @@ const styles = StyleSheet.create({
     lineHeight: 20,
     color: colors.ink2,
     paddingHorizontal: 20,
-    marginTop: 14,
+    marginTop: shelfSpace.footer,
   },
   tailNoteDesk: {
     fontSize: 13,
     lineHeight: 19,
     paddingHorizontal: 0,
-    marginTop: 18,
+    marginTop: shelfSpace.footerDesk,
   },
   newFolderSheet: { paddingHorizontal: 20, paddingTop: 16, gap: 10 },
   sheetTitle: { fontFamily: fonts.sans, fontSize: 21, lineHeight: 27, fontWeight: '700', color: colors.ink },
@@ -1242,4 +1487,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ink,
   },
   createTxt: { fontFamily: fonts.sans, fontSize: 15, fontWeight: '700', color: colors.cream },
+  audioFloatLayer: {
+    position: 'absolute',
+    left: 16,
+    right: 16,
+    bottom: 100,
+    zIndex: 20,
+  },
+  audioFloatLayerDesk: {
+    position: 'absolute',
+    right: 28,
+    bottom: 28,
+    width: 360,
+    zIndex: 20,
+  },
 });

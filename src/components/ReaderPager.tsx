@@ -605,8 +605,18 @@ const PageContent = React.memo(function PageContent({
         >
           {page.lines.map((line, i) => {
             const seg = splitLineHighlight(line, page.metas?.[i], highlight);
+            const meta = page.metas?.[i];
             return (
-              <Text key={i}>
+              <Text
+                key={i}
+                {...(Platform.OS === 'web'
+                  ? ({
+                      dataSet: {
+                        lineMeta: `${page.chapterIndex}:${meta?.p ?? 0}:${meta?.s ?? 0}:${meta?.e ?? 0}`,
+                      },
+                    } as any)
+                  : null)}
+              >
                 {seg ? (
                   <>
                     {seg.pre}

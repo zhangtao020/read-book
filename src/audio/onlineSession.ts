@@ -7,7 +7,7 @@
  */
 import { Platform } from 'react-native';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
-import { getOfflineAudioUri, resolveAudioUrl, type AudioApiCtx, type OnlineAudioItem } from './onlineAudio';
+import { getOfflineAudioUri, resolveAudioUrl, type OnlineAudioItem } from './onlineAudio';
 import { listenSession } from './listenSession';
 
 export type OnlinePhase = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
@@ -46,10 +46,14 @@ class OnlineAudioSession {
   private snap: OnlineAudioSnapshot | null = null;
   private listeners = new Set<() => void>();
   private token = 0;
-  /** 书源上下文（真实接口取签名播放地址用） */
-  private ctx: AudioApiCtx | null = null;
   private audioModeReady = false;
   private lockScreenReady = false;
+  /** 下一次 load 要用的起播位置（秒）：play(..., startAtSec) 设置，load 消费一次 */
+  private pendingSeekSec: number | null = null;
+  /** 本次载入后等播放器 ready 再 seek 到的位置（用于「继续收听」从上一次听到的位置接着播） */
+  private seekTarget: number | null = null;
+  private seekIssued = false;
+  private seekIssuedAt = 0;
 
   subscribe = (cb: () => void): (() => void) => {
     this.listeners.add(cb);
@@ -67,13 +71,14 @@ class OnlineAudioSession {
     return s.phase === 'loading' || s.phase === 'playing' || s.phase === 'paused';
   }
 
-  /** 设置书源上下文（书源地址 + 令牌） */
-  setContext(ctx: AudioApiCtx | null): void {
-    this.ctx = ctx;
-  }
-
-  /** 播放指定书的第 index 条音频 */
-  async play(bookId: string, bookTitle: string, items: OnlineAudioItem[], index: number): Promise<void> {
+  /** 播放指定书的第 index 条音频；startAtSec > 0 时从该位置接着播（「继续收听」） */
+  async play(
+    bookId: string,
+    bookTitle: string,
+    items: OnlineAudioItem[],
+    index: number,
+    startAtSec = 0
+  ): Promise<void> {
     if (!items.length) return;
     // 与本机朗读互斥：避免两种声音同时播（在线听书是独立线程，不受阅读影响）
     try {
@@ -84,6 +89,7 @@ class OnlineAudioSession {
     this.items = items;
     this.bookId = bookId;
     this.bookTitle = bookTitle;
+    this.pendingSeekSec = startAtSec > 0.5 ? startAtSec : null;
     await this.load(clampIndex(index, items.length));
   }
 
@@ -138,6 +144,9 @@ class OnlineAudioSession {
       // 忽略
     }
     this.lockScreenReady = false;
+    this.pendingSeekSec = null;
+    this.seekTarget = null;
+    this.seekIssued = false;
     this.items = [];
     this.snap = null;
     this.emit();
@@ -231,11 +240,30 @@ class OnlineAudioSession {
       return;
     }
     const phase: OnlinePhase = status.playing ? 'playing' : status.isLoaded ? 'paused' : s.phase;
+    const nextDur =
+      typeof status.duration === 'number' && status.duration > 0 ? status.duration : s.durationSec;
+    // 「继续收听」：播放器 ready 后跳到上次听到的位置；跳转完成前界面/进度保持目标位置，避免闪回 0
+    if (this.seekTarget != null) {
+      if (status.isLoaded && !this.seekIssued) {
+        this.seekIssued = true;
+        this.seekIssuedAt = Date.now();
+        try {
+          void this.player?.seekTo(this.seekTarget);
+        } catch {
+          // 忽略
+        }
+      }
+      if (!this.seekIssued || Date.now() - this.seekIssuedAt < 600) {
+        this.setSnap({ ...s, phase, positionSec: this.seekTarget, durationSec: nextDur });
+        return;
+      }
+      this.seekTarget = null;
+    }
     this.setSnap({
       ...s,
       phase,
       positionSec: typeof status.currentTime === 'number' ? status.currentTime : s.positionSec,
-      durationSec: typeof status.duration === 'number' && status.duration > 0 ? status.duration : s.durationSec,
+      durationSec: nextDur,
     });
   }
 
@@ -281,6 +309,15 @@ class OnlineAudioSession {
     if (!item) return;
     const token = ++this.token;
     this.index = index;
+    const pendingSeek = this.pendingSeekSec;
+    this.pendingSeekSec = null;
+    const maxDur = item.durationSec > 0 ? item.durationSec : 0;
+    this.seekTarget =
+      pendingSeek != null && pendingSeek > 0.5
+        ? Math.min(pendingSeek, maxDur > 0 ? maxDur : pendingSeek)
+        : null;
+    this.seekIssued = false;
+    this.seekIssuedAt = 0;
     this.setSnap({
       bookId: this.bookId,
       bookTitle: this.bookTitle,
@@ -290,7 +327,7 @@ class OnlineAudioSession {
       title: item.title,
       chapterTitle: item.chapterTitle,
       phase: 'loading',
-      positionSec: 0,
+      positionSec: this.seekTarget ?? 0,
       durationSec: item.durationSec,
       offline: false,
     });
@@ -302,7 +339,7 @@ class OnlineAudioSession {
     let uri = local;
     if (!uri) {
       try {
-        uri = await resolveAudioUrl(this.bookId, item, this.ctx || undefined);
+        uri = await resolveAudioUrl(this.bookId, item);
       } catch (e) {
         const s = this.snap;
         if (s) {

@@ -31,11 +31,20 @@ export type ListenSnapshot = {
   rate: number;
 };
 
+export type ListenStartPoint = {
+  /** 章节内段落下标（与 splitChunks / 分页 metas 一致） */
+  p: number;
+  /** 归一化段落文本中的字符偏移，从该字开始读 */
+  s: number;
+};
+
 export type ListenStartArgs = {
   bookId: string;
   bookTitle: string;
   chapters: Chapter[];
   chapterIndex: number;
+  /** 起始位置：当前页第一行或选中文字；不传则从章节开头开始 */
+  startAt?: ListenStartPoint | null;
   voice: string;
   rate: number;
   base: string;
@@ -135,7 +144,7 @@ class ListenSession {
     args.onNotice?.('已朗读到全书末尾');
   }
 
-  private startChapter(from: number) {
+  private startChapter(from: number, startAt?: ListenStartPoint | null) {
     const args = this.args;
     if (!args) return;
     let idx = Math.max(0, Math.min(from, Math.max(0, args.chapters.length - 1)));
@@ -143,6 +152,25 @@ class ListenSession {
       const chapter = args.chapters[idx];
       const chunks = chapter ? splitChunks(chapter.ps) : [];
       if (chunks.length) {
+        // 从当前页第一行 / 选中文字开始：定位到对应句子，并把首句前半段裁掉
+        let startIndex = 0;
+        if (startAt && idx === from) {
+          const at = startAt;
+          let found = chunks.findIndex((c) => c.p === at.p && c.e > at.s);
+          if (found < 0) found = chunks.findIndex((c) => c.p > at.p);
+          if (found >= 0) {
+            startIndex = found;
+            const c = chunks[found];
+            if (c.p === at.p && at.s > c.s && at.s < c.e) {
+              const raw = c.text.slice(at.s - c.s);
+              const trimmed = raw.trimStart();
+              if (trimmed) {
+                const removed = at.s - c.s + (raw.length - trimmed.length);
+                chunks[found] = { ...c, text: trimmed, s: c.s + removed };
+              }
+            }
+          }
+        }
         this.chapterIndex = idx;
         this.chunks = chunks;
         const chapterTitle = chapter.t || `第 ${idx + 1} 章`;
@@ -153,7 +181,7 @@ class ListenSession {
           chapterCount: args.chapters.length,
           chapterTitle,
           phase: 'loading',
-          chunkIndex: 0,
+          chunkIndex: startIndex,
           chunkTotal: chunks.length,
           highlight: null,
           fallback: false,
@@ -170,11 +198,12 @@ class ListenSession {
             bookTitle: args.bookTitle,
             chapterTitle,
           },
-          0
+          startIndex
         );
         return;
       }
       idx += 1;
+      startAt = null;
     }
     this.finishBook();
   }
@@ -192,7 +221,7 @@ class ListenSession {
 
   start(args: ListenStartArgs): void {
     this.args = { ...args, chapters: args.chapters.slice() };
-    this.startChapter(args.chapterIndex);
+    this.startChapter(args.chapterIndex, args.startAt ?? null);
   }
 
   toggle(): boolean {

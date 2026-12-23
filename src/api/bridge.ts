@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import { coverPalettes } from '../theme';
+import { cleanBookTitle } from '../books/title';
 import type { Book, CoverPalette } from '../types';
 
 /**
@@ -137,8 +138,8 @@ export function normalizeBridgeBook(raw: RawBook, index: number): Book {
   const ext = String(raw.extension ?? raw.format ?? 'epub').toUpperCase();
   return {
     id,
-    title: String(raw.name ?? raw.title ?? '未命名'),
-    author: authors || '佚名',
+    title: cleanBookTitle(raw.name ?? raw.title) || '未命名',
+    author: cleanBookTitle(authors) || '佚名',
     year: String(raw.year ?? '—'),
     lang: String(raw.language ?? raw.lang ?? '—'),
     ext,

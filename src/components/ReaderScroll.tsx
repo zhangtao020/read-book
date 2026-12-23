@@ -44,6 +44,8 @@ type Props = {
   /** 是否自动跟随朗读高亮滚动 */
   followHighlight: boolean;
   onTapCenter: () => void;
+  /** 当前视口顶端第一行所属的章节与行号（供听书从当前页面第一行开始） */
+  onLineChange?: (chapterIndex: number, lineIndex: number) => void;
   /** 阅读位置变化：章索引、章内比例（0–1）；autoFollow=true 表示由程序（恢复 / 听书跟随 / 跳章）触发 */
   onPositionChange: (chapterIndex: number, inner: number, autoFollow: boolean) => void;
 };
@@ -105,6 +107,7 @@ export function ReaderScroll({
   highlight,
   followHighlight,
   onTapCenter,
+  onLineChange,
   onPositionChange,
 }: Props) {
   const scrollRef = useRef<any>(null);
@@ -120,6 +123,9 @@ export function ReaderScroll({
   const jumpNonceRef = useRef<number | null>(null);
   const onPosRef = useRef(onPositionChange);
   onPosRef.current = onPositionChange;
+  const onLineRef = useRef(onLineChange);
+  onLineRef.current = onLineChange;
+  const lastLineRef = useRef({ chapterIndex: -1, lineIndex: -1 });
 
   const { tops, heights, totalH } = useMemo(() => {
     const t: number[] = [];
@@ -195,6 +201,17 @@ export function ReaderScroll({
     (y: number, autoFollow: boolean, force: boolean) => {
       const pos = computePosition(y);
       posRef.current = { chapterIndex: pos.chapterIndex, inner: pos.inner };
+      const m = metricsRef.current;
+      const chLayout = layout.chapters[pos.chapterIndex];
+      if (chLayout && chLayout.lines.length) {
+        const rawLine = Math.floor((y - m.tops[pos.chapterIndex] - SCROLL_HEAD_H) / m.lineHeight);
+        const lineIdx = Math.max(0, Math.min(chLayout.lines.length - 1, rawLine < 0 ? 0 : rawLine));
+        const prev = lastLineRef.current;
+        if (prev.chapterIndex !== pos.chapterIndex || prev.lineIndex !== lineIdx) {
+          lastLineRef.current = { chapterIndex: pos.chapterIndex, lineIndex: lineIdx };
+          onLineRef.current?.(pos.chapterIndex, lineIdx);
+        }
+      }
       if (
         !force &&
         pos.chapterIndex === lastReportRef.current.chapterIndex &&
@@ -205,7 +222,7 @@ export function ReaderScroll({
       lastReportRef.current = { chapterIndex: pos.chapterIndex, pct: pos.pct };
       onPosRef.current(pos.chapterIndex, pos.inner, autoFollow);
     },
-    [computePosition]
+    [computePosition, layout]
   );
 
   const clampY = useCallback((y: number) => {
@@ -250,6 +267,8 @@ export function ReaderScroll({
     autoUntilRef.current = Date.now() + 700;
     scrollToY(m.tops[ch], true);
     posRef.current = { chapterIndex: ch, inner: 0 };
+    lastLineRef.current = { chapterIndex: ch, lineIndex: 0 };
+    onLineRef.current?.(ch, 0);
     lastReportRef.current = { chapterIndex: ch, pct: Math.round((ch / m.n) * 100) };
     onPosRef.current(ch, 0, false);
   }, [jump, viewH, layout, scrollToY]);
@@ -394,8 +413,18 @@ export function ReaderScroll({
                 <Text testID={`reader-scroll-lines-${ci}`} style={bodyStyle as never} selectable>
                   {ch.lines.map((line, i) => {
                     const seg = splitLineHighlight(line, ch.metas[i], hl);
+                    const meta = ch.metas[i];
                     return (
-                      <Text key={i}>
+                      <Text
+                        key={i}
+                        {...(Platform.OS === 'web'
+                          ? ({
+                              dataSet: {
+                                lineMeta: `${ci}:${meta?.p ?? 0}:${meta?.s ?? 0}:${meta?.e ?? 0}`,
+                              },
+                            } as any)
+                          : null)}
+                      >
                         {seg ? (
                           <>
                             {seg.pre}

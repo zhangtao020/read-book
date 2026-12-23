@@ -5,6 +5,7 @@ import { parseRtf } from './parseRtf';
 import { parseMobi } from './parseMobi';
 import { parsePdf } from './parsePdf';
 import { parseDjvu, type ParseContext } from './parseDjvu';
+import { cleanBookTitle } from './title';
 
 export type BookFormat = 'EPUB' | 'TXT' | 'PDF' | 'MOBI' | 'AZW3' | 'FB2' | 'DJVU' | 'RTF';
 
@@ -128,8 +129,8 @@ export function decodeEntities(s: string): string {
 }
 
 function stripTags(s: string): string {
-  // 先解一层实体（dc:description 常把 <p> 转义），再去标签
-  const once = decodeEntities(s);
+  // 先展开 CDATA 再解一层实体（dc:description 常把 <p> 转义），最后去标签
+  const once = decodeEntities(s.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/gi, '$1'));
   return decodeEntities(once.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
 }
 
@@ -491,6 +492,12 @@ export async function parseBookFile(
   const dot = name.lastIndexOf('.');
   const ext = dot >= 0 ? name.slice(dot + 1).trim().toLowerCase() : '';
   const base = name.replace(/\.[^.]+$/, '') || '未命名';
+  const baseTitle = cleanBookTitle(base);
+  const finish = (kind: BookFormat, parsed: ParsedBook): { kind: BookFormat; parsed: ParsedBook } => {
+    parsed.title = cleanBookTitle(parsed.title) || baseTitle || '未命名';
+    parsed.author = cleanBookTitle(parsed.author) || '佚名';
+    return { kind, parsed };
+  };
   let kind: BookFormat | null = null;
 
   if (ext === 'epub') kind = 'EPUB';
@@ -531,39 +538,25 @@ export async function parseBookFile(
   }
 
   if (kind === 'EPUB') {
-    const parsed = await parseEpub(bytes);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'EPUB', parsed };
+    return finish('EPUB', await parseEpub(bytes));
   }
   if (kind === 'TXT') {
-    const parsed = parseTxt(bytes, base);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'TXT', parsed };
+    return finish('TXT', parseTxt(bytes, base));
   }
   if (kind === 'PDF') {
-    const parsed = await parsePdf(bytes, base);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'PDF', parsed };
+    return finish('PDF', await parsePdf(bytes, base));
   }
   if (kind === 'MOBI' || kind === 'AZW3') {
-    const parsed = await parseMobi(bytes, kind, base);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind, parsed };
+    return finish(kind, await parseMobi(bytes, kind, base));
   }
   if (kind === 'FB2') {
-    const parsed = parseFb2(bytes, base);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'FB2', parsed };
+    return finish('FB2', parseFb2(bytes, base));
   }
   if (kind === 'RTF') {
-    const parsed = parseRtf(bytes, base);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'RTF', parsed };
+    return finish('RTF', parseRtf(bytes, base));
   }
   if (kind === 'DJVU') {
-    const parsed = await parseDjvu(bytes, name, ctx);
-    if (!parsed.author) parsed.author = '佚名';
-    return { kind: 'DJVU', parsed };
+    return finish('DJVU', await parseDjvu(bytes, name, ctx));
   }
   throw new Error('不支持的文件格式（支持 EPUB / TXT / PDF / MOBI / AZW3 / FB2 / DJVU / RTF）');
 }

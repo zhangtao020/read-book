@@ -9,6 +9,7 @@ import { Icon, type IconName } from './Icon';
 
 const NAV: { key: TabKey; label: string; sub: string; icon: IconName }[] = [
   { key: 'shelf', label: '书架', sub: '我的藏书', icon: 'shelf' },
+  { key: 'listen', label: '听书', sub: '在线有声书', icon: 'headphones' },
   { key: 'search', label: '找书', sub: 'zlib 书源', icon: 'search' },
   { key: 'me', label: '我的', sub: '偏好与设置', icon: 'user' },
 ];
@@ -54,7 +55,12 @@ export function DesktopSidebar() {
               styles.activePill,
               {
                 transform: [
-                  { translateY: pos.interpolate({ inputRange: [0, 1, 2], outputRange: [0, ROW_H + GAP, (ROW_H + GAP) * 2] }) },
+                  {
+                    translateY: pos.interpolate({
+                      inputRange: [0, 1, 2, 3],
+                      outputRange: [0, ROW_H + GAP, (ROW_H + GAP) * 2, (ROW_H + GAP) * 3],
+                    }),
+                  },
                 ],
               },
             ]}
@@ -78,7 +84,7 @@ export function DesktopSidebar() {
             {bridge.ok ? `书源已连接${bridge.version ? ` · ${bridge.version}` : ''}` : bridge.checking ? '正在连接书源…' : '书源未连接'}
           </Text>
         </View>
-        <Text style={styles.ver}>藏卷 v0.9.19 · Windows</Text>
+        <Text style={styles.ver}>藏卷 v0.9.30 · Windows</Text>
       </View>
     </View>
   );

@@ -1,6 +1,7 @@
 import { Platform } from 'react-native';
 import { downloadBook } from '../api/bridge';
 import { parseBookFile } from './parse';
+import { pickBookTitle } from './title';
 import type { Book, Chapter } from '../types';
 
 export type DownloadStage = 'request' | 'downloading' | 'parsing' | 'saving' | 'done';
@@ -248,7 +249,13 @@ export async function prepareZlibBookDownload(
   if (!res.ok) return { ok: false, error: res.error || '下载失败' };
 
   const name = resolveBookDownloadName(book, res);
-  let finalBook: Book = { ...book, source: 'zlib', progress: book.progress ?? 0, at: book.at ?? '' };
+  let finalBook: Book = {
+    ...book,
+    title: pickBookTitle(book.title),
+    source: 'zlib',
+    progress: book.progress ?? 0,
+    at: book.at ?? '',
+  };
   let chapters: Chapter[] = [];
   let rawBytes: Uint8Array | undefined;
   try {
@@ -263,9 +270,10 @@ export async function prepareZlibBookDownload(
         await new Promise((resolve) => setTimeout(resolve, 0));
         const parsed = await parseBookFile(name, bytes, { bridgeBase: cleanBase, authToken });
         chapters = parsed.parsed.chapters;
+        // 书源搜索 / 书架里的书名优先；只有已知书名缺失或为「未命名」时才回退到文件内元数据
         finalBook = {
           ...finalBook,
-          title: parsed.parsed.title || finalBook.title || book.title,
+          title: pickBookTitle(finalBook.title || book.title, parsed.parsed.title),
           author: parsed.parsed.author || finalBook.author || book.author,
           year: parsed.parsed.year || finalBook.year,
           pub: parsed.parsed.pub || finalBook.pub,

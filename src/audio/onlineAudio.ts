@@ -1,70 +1,58 @@
 /**
- * 在线听书数据层：
- * - 后台接口暂未提供，先用 mock 假数据跑通「音频列表 → 在线播放 → 下载到本机 → 离线播放 → 自动续播」整条链路；
- *   接口就绪后只需把 fetchOnlineAudioList 换成真实请求，UI 与播放层无需改动。
- * - 一章对应一条音频，字段对齐参考页面：序号 / 标题 / 时长 / 更新日期 / 播放量。
- * - 下载：原生端落到 app 文档目录（断网可直接播），Web 端落到 IndexedDB。
+ * 在线听书数据层（BookVoiceServer 小说合成音频）：
+ * - 按书名把本地书籍匹配到在线音频服务里的同名小说（服务端只认书名，没有本地 bookId）；
+ * - 章节标题、时长、日期、音频直链全部来自服务端，不再有 mock 数据；
+ * - 下载到本机后离线播放：原生端落 app 文档目录，Web 端落 IndexedDB；
+ * - 同一章重新上传后章节 id 不变、updated_at 变化，离线缓存按 updated_at 版本失效。
  */
 import { Platform } from 'react-native';
 import { Directory, File, Paths } from 'expo-file-system';
 import { AUDIO_STORE, getAudioDb, idbDelete, idbGet, idbKeys, idbPut, isQuotaError } from '../books/webDb';
-import { getAudioTicket, listAudio, manifestToItems } from '../api/audio';
+import {
+  NOVEL_AUDIO_BASE,
+  fetchNovelChapters,
+  fetchNovelList,
+  matchNovelByTitle,
+  type NovelAudioChapter,
+} from '../api/novelAudio';
 import type { Book, Chapter } from '../types';
 
-/** 一条音频 = 书籍的一个章节 */
+/** 一条音频 = 在线小说的一章 */
 export type OnlineAudioItem = {
   id: string;
-  /** 章节序号（0 起） */
+  /** 章节序号（0 起，按接口返回顺序） */
   index: number;
-  /** 标题：书名 第N集 章节名 */
+  /** 列表主标题：章节标题（服务端已含「第X章」前缀，不重复拼章节号） */
   title: string;
-  /** 对应正文章节标题 */
+  /** 章节标题（锁屏 / 迷你播放条展示） */
   chapterTitle: string;
-  /** 时长（秒） */
+  /** 时长（秒）；0 表示服务端未解析出时长，列表里隐藏 */
   durationSec: number;
-  /** 更新日期（MM-DD） */
+  /** 更新日期（MM-dd，东八区）；空字符串不展示 */
   date: string;
-  /** 播放量文案，如 140万 */
+  /** 播放量：接口无此字段，恒为空，UI 隐藏 */
   plays: string;
-  /** 播放地址 */
+  /** 音频直链（完整绝对地址） */
   url: string;
-  /** 预计体积（字节） */
+  /** 音频文件大小（字节） */
   bytes: number;
-  /** 真实接口章节：播放 / 下载前换取临时签名地址 */
+  /** 内容版本（章节 updated_at），同一章重新上传后版本变化，离线缓存自动失效 */
+  version?: string;
+  /** 这一章是否有可播放的合成音频；false = 接口未返回该章音频，列表置灰不可播 */
+  available?: boolean;
+  /** 章节号（第几章）：本地教材与接口章节按它对齐 */
+  chapterNo?: number;
+  /** 旧桥接音频接口（/api/audio/*）的签名地址参数，已停用，仅保留类型兼容 */
   remote?: { base: string; token?: string | null; i: number };
 };
-
-/** 在线听书接口上下文（书源地址 + 账号令牌） */
-export type AudioApiCtx = { base: string; token?: string | null };
 
 export type OnlineAudioList = {
   ok: boolean;
   items: OnlineAudioItem[];
-  /** 数据来源：mock = 后台接口未接入 */
-  source: 'mock' | 'api';
+  /** 匹配到的在线小说书名（未匹配时为空） */
+  novelTitle?: string;
   error?: string;
 };
-
-/**
- * mock 音频占位地址（后台就绪后替换为真实 CDN 地址）。
- * 选带 CORS 头的公开样例音频，Web 端「下载到本机」也能跑通。
- */
-const MOCK_AUDIO_BASE = 'https://cdn.jsdelivr.net/gh/mdn/webaudio-examples@main';
-const MOCK_AUDIO_PATHS = [
-  '/audio-basics/outfoxing.mp3',
-  '/audio-analyser/viper.mp3',
-  '/multi-track/leadguitar.mp3',
-  '/multi-track/bassguitar.mp3',
-  '/multi-track/clav.mp3',
-  '/multi-track/drums.mp3',
-  '/multi-track/horns.mp3',
-  '/step-sequencer/dtmf.mp3',
-  '/voice-change-o-matic/audio/concert-crowd.mp3',
-  '/iirfilter-node/outfoxing.mp3',
-];
-
-/** 一次最多给出的集数，避免超长列表拖垮渲染 */
-const MAX_EPISODES = 200;
 
 /** 秒 → mm:ss / h:mm:ss */
 export function formatDuration(sec: number): string {
@@ -82,89 +70,203 @@ export function formatMinutes(sec: number): string {
   return `${m}分钟`;
 }
 
-/** 播放量 → 「140万」文案 */
-export function formatPlays(plays: number): string {
-  const v = Math.max(0, plays || 0);
-  if (v >= 10000) {
-    const w = v / 10000;
-    return `${w >= 100 ? Math.round(w) : w.toFixed(1)}万`;
-  }
-  return String(Math.round(v));
-}
-
 function safeName(raw: string): string {
   return String(raw || '').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 80) || 'audio';
 }
 
-/** 章节标题兜底：正文没有章节名时用序号 */
-function chapterName(chapter: Chapter | undefined, index: number): string {
-  const t = (chapter?.t || '').trim();
-  if (t) return t;
-  return `第 ${index + 1} 章`;
+/** ISO 时间 → 东八区 MM-dd */
+function shanghaiDate(iso: string | undefined): string {
+  if (!iso) return '';
+  const ms = Date.parse(iso);
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${mm}-${dd}`;
+}
+
+/** updated_at → 短版本号（base36 毫秒时间戳） */
+function versionOf(iso: string | undefined): string | undefined {
+  const ms = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(ms) ? ms.toString(36) : undefined;
+}
+
+/** 接口章节 → 客户端音频条目 */
+function chapterToItem(c: NovelAudioChapter, index: number): OnlineAudioItem {
+  const name = (c.title || '').trim() || `第${c.chapter_no}章`;
+  const dur = typeof c.duration_sec === 'number' && c.duration_sec > 0 ? c.duration_sec : 0;
+  return {
+    id: `na-${c.id}`,
+    index,
+    title: name,
+    chapterTitle: name,
+    durationSec: dur,
+    // 文档字段映射：日期取 created_at 转东八区后的 MM-dd
+    date: shanghaiDate(c.created_at || c.updated_at),
+    plays: '',
+    url: c.audio_url || `${NOVEL_AUDIO_BASE}/api/chapters/${c.id}/audio`,
+    bytes: c.size_bytes > 0 ? c.size_bytes : 0,
+    version: versionOf(c.updated_at),
+    available: true,
+    chapterNo: c.chapter_no,
+  };
+}
+
+/** 听书 Tab：直接把在线小说的章节列表转成播放会话条目（按章节号顺序播放） */
+export function novelChaptersToItems(chapters: NovelAudioChapter[]): OnlineAudioItem[] {
+  return chapters.map((c, i) => chapterToItem(c, i));
+}
+
+/** 单章转播放条目（index 为它在整本里的序号） */
+export function novelChapterToItem(c: NovelAudioChapter, index: number): OnlineAudioItem {
+  return chapterToItem(c, index);
+}
+
+/* ------------------------------------------------------------------ */
+/* 本地目录 ↔ 接口章节对齐：没有音频的章节置灰                            */
+/* ------------------------------------------------------------------ */
+
+const CN_DIGITS: Record<string, number> = {
+  零: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+};
+const CN_UNITS: Record<string, number> = { 十: 10, 百: 100, 千: 1000 };
+
+function chineseToNumber(s: string): number {
+  let section = 0;
+  let num = 0;
+  for (const ch of s) {
+    if (ch in CN_DIGITS) {
+      num = CN_DIGITS[ch];
+    } else if (ch in CN_UNITS) {
+      const unit = CN_UNITS[ch];
+      section += (num || (unit === 10 ? 1 : 0)) * unit;
+      num = 0;
+    } else {
+      return 0;
+    }
+  }
+  return section + num;
+}
+
+/** 从本地章节标题解析「第几章」；解析不出时退回目录顺序 */
+export function localChapterNo(title: string, index: number): number {
+  const m = /第\s*([0-9０-９]+|[零一二两三四五六七八九十百千]+)\s*[章节回]/u.exec(title || '');
+  if (!m) return index + 1;
+  const raw = m[1];
+  const n = /^[0-9０-９]+$/.test(raw)
+    ? parseInt(
+        raw.replace(/[０-９]/g, (d) => String(d.charCodeAt(0) - 0xff10)),
+        10
+      )
+    : chineseToNumber(raw);
+  return n > 0 ? n : index + 1;
+}
+
+/** 没音频的章节占位行：置灰展示，不可播放 / 下载 */
+function placeholderItem(chapterNo: number, localIndex: number, title: string, index: number): OnlineAudioItem {
+  const name = title.trim() || `第 ${localIndex + 1} 章`;
+  return {
+    id: `na-local-${chapterNo}-${localIndex}`,
+    index,
+    title: name,
+    chapterTitle: name,
+    durationSec: 0,
+    date: '',
+    plays: '',
+    url: '',
+    bytes: 0,
+    available: false,
+    chapterNo,
+  };
 }
 
 /**
- * 取这本书的音频列表。
- * 后台接口暂未提供，这里返回 mock 数据（章节数取自正文目录）。
+ * 把接口章节音频与本地目录对齐：
+ * - 本地第 N 章在接口里有音频 → 用接口返回的章节（标题 / 时长 / 日期 / 直链）；
+ * - 本地第 N 章接口没返回音频 → 置灰占位行；
+ * - 接口多出来的章节（本地目录没有）→ 追加在后面，仍可播放；
+ * - 没有本地目录时直接用接口返回的章节列表。
+ */
+function mergeWithLocalChapters(
+  apiChapters: NovelAudioChapter[],
+  localChapters: Chapter[] | null | undefined
+): OnlineAudioItem[] {
+  const local = (localChapters || []).filter((c): c is Chapter => !!c);
+  if (!local.length) return apiChapters.map((c, i) => chapterToItem(c, i));
+
+  const byNo = new Map<number, NovelAudioChapter>();
+  for (const c of apiChapters) {
+    if (!byNo.has(c.chapter_no)) byNo.set(c.chapter_no, c);
+  }
+  const used = new Set<number>();
+  const rows: OnlineAudioItem[] = [];
+  local.forEach((ch, i) => {
+    const title = (ch.t || '').trim();
+    const no = localChapterNo(title, i);
+    const api = used.has(no) ? undefined : byNo.get(no);
+    if (api) {
+      used.add(no);
+      rows.push(chapterToItem(api, rows.length));
+    } else {
+      rows.push(placeholderItem(no, i, title, rows.length));
+    }
+  });
+  // 接口有、本地目录对不上的章节补在后面，避免漏掉音频
+  const seen = new Set<string>();
+  for (const c of apiChapters) {
+    if (used.has(c.chapter_no)) continue;
+    const id = `na-${c.id}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    rows.push(chapterToItem(c, rows.length));
+  }
+  return rows;
+}
+
+/**
+ * 取这本书的在线音频列表：
+ * 按书名（归一化后精确 / 前缀 / 包含）匹配在线小说 → 拉该小说全部章节音频，
+ * 再和本地目录按章号对齐：接口返回的章节可播放，其余章节置灰。
+ * 匹配不到或接口失败不会回退任何假数据。
  */
 export async function fetchOnlineAudioList(
   book: Book,
-  chapters: Chapter[] | null,
-  ctx?: AudioApiCtx
+  localChapters?: Chapter[] | null
 ): Promise<OnlineAudioList> {
-  // 后台接口已就绪：直接取该书的章节音频清单
-  if (ctx && ctx.base && ctx.token) {
-    try {
-      const res = await listAudio(ctx.base, book.id, ctx.token);
-      if (res.ok && res.manifest) {
-        const items = manifestToItems(res.manifest, book.id, book.title, { base: ctx.base, token: ctx.token });
-        if (items.length) return { ok: true, items, source: 'api' };
-      }
-    } catch {
-      // 接口不可用时回落 mock 数据
+  try {
+    const novels = await fetchNovelList();
+    const novel = matchNovelByTitle(novels, book.title);
+    if (!novel) return { ok: true, items: [], novelTitle: '' };
+    const res = await fetchNovelChapters(novel.id);
+    if (!res.ok) {
+      return { ok: false, items: [], novelTitle: novel.title, error: res.error || '音频列表获取失败' };
     }
+    return {
+      ok: true,
+      items: mergeWithLocalChapters(res.chapters, localChapters),
+      novelTitle: (res.novel || novel).title,
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      items: [],
+      error: e instanceof Error ? e.message : '在线音频服务暂时不可用，请稍后再试',
+    };
   }
-  const list = (chapters && chapters.length ? chapters : []).slice(0, MAX_EPISODES);
-  const total = list.length || 12;
-  const items: OnlineAudioItem[] = [];
-  for (let i = 0; i < total; i += 1) {
-    const chapter = list[i];
-    const rawName = (chapter?.t || '').trim();
-    const name = rawName || chapterName(chapter, i);
-    const durationSec = 360 + ((i * 37) % 240);
-    const plays = Math.max(12000, 1400000 - i * 63000);
-    const day = 21 - (i % 21);
-    items.push({
-      id: `${safeName(book.id)}-ep-${i + 1}`,
-      index: i,
-      title: rawName ? `${book.title} 第${i + 1}集 ${name}` : `${book.title} 第${i + 1}集`,
-      chapterTitle: name,
-      durationSec,
-      date: `09-${String(day).padStart(2, '0')}`,
-      plays: formatPlays(plays),
-      url: `${MOCK_AUDIO_BASE}${MOCK_AUDIO_PATHS[i % MOCK_AUDIO_PATHS.length]}`,
-      bytes: Math.round((durationSec / 60) * 700 * 1024),
-    });
-  }
-  return { ok: true, items, source: 'mock' };
 }
 
-/**
- * 解析这一集当前可用的地址：
- * - 已下载到本机 → 本地文件（离线可听）
- * - 真实接口章节 → 现取一张 5 分钟有效的签名地址
- * - mock 数据 → 直接用占位地址
- */
-export async function resolveAudioUrl(
-  bookId: string,
-  item: OnlineAudioItem,
-  ctx?: AudioApiCtx
-): Promise<string | null> {
-  if (item.remote) {
-    const ticket = await getAudioTicket(item.remote.base, bookId, item.remote.i, item.remote.token);
-    if (!ticket.ok || !ticket.url) throw new Error(ticket.error || '播放地址获取失败');
-    return ticket.url;
-  }
+/** 取这一集当前可用的播放地址：audio_url 本身是完整直链，无需再换签名 */
+export async function resolveAudioUrl(_bookId: string, item: OnlineAudioItem): Promise<string | null> {
   return item.url || null;
 }
 
@@ -174,8 +276,13 @@ export async function resolveAudioUrl(
 
 const WEB_PREFIX = 'oa|';
 
-function webKey(bookId: string, itemId: string): string {
-  return `${WEB_PREFIX}${bookId}|${itemId}`;
+/** 离线缓存键：章节 id + 内容版本（updated_at），重新上传后自动失效 */
+export function offlineKeyOf(item: OnlineAudioItem): string {
+  return item.version ? `${item.id}-${item.version}` : item.id;
+}
+
+function webKey(bookId: string, item: OnlineAudioItem): string {
+  return `${WEB_PREFIX}${bookId}|${offlineKeyOf(item)}`;
 }
 
 type WebAudioRec = {
@@ -191,7 +298,7 @@ function audioDir(bookId: string): Directory {
 }
 
 function audioFile(bookId: string, item: OnlineAudioItem): File {
-  return new File(audioDir(bookId), `${safeName(item.id)}.mp3`);
+  return new File(audioDir(bookId), `${safeName(offlineKeyOf(item))}.mp3`);
 }
 
 export type DownloadProgress = {
@@ -205,11 +312,10 @@ export type DownloadProgress = {
 export async function downloadOnlineAudio(
   bookId: string,
   item: OnlineAudioItem,
-  onProgress?: (p: DownloadProgress) => void,
-  ctx?: AudioApiCtx
+  onProgress?: (p: DownloadProgress) => void
 ): Promise<{ ok: boolean; bytes?: number; error?: string }> {
   try {
-    const url = await resolveAudioUrl(bookId, item, ctx);
+    const url = await resolveAudioUrl(bookId, item);
     if (!url) throw new Error('这一集暂时没有可下载的音频');
     if (Platform.OS === 'web') {
       const res = await fetch(url);
@@ -226,7 +332,7 @@ export async function downloadOnlineAudio(
         at: Date.now(),
       };
       try {
-        await idbPut(db, AUDIO_STORE, webKey(bookId, item.id), rec);
+        await idbPut(db, AUDIO_STORE, webKey(bookId, item), rec);
       } catch (e) {
         if (isQuotaError(e)) throw new Error('本机存储空间不足，请先清理已下载的音频');
         throw e;
@@ -266,7 +372,7 @@ export async function getOfflineAudioUri(bookId: string, item: OnlineAudioItem):
     if (Platform.OS === 'web') {
       const db = await getAudioDb();
       if (!db) return null;
-      const rec = await idbGet<WebAudioRec>(db, AUDIO_STORE, webKey(bookId, item.id));
+      const rec = await idbGet<WebAudioRec>(db, AUDIO_STORE, webKey(bookId, item));
       if (!rec || rec.kind !== 'audio' || !rec.data) return null;
       const blob = new Blob([rec.data as unknown as BlobPart], { type: rec.mime || 'audio/mpeg' });
       return URL.createObjectURL(blob);
@@ -285,7 +391,7 @@ export async function hasOfflineAudio(bookId: string, item: OnlineAudioItem): Pr
     if (Platform.OS === 'web') {
       const db = await getAudioDb();
       if (!db) return false;
-      const rec = await idbGet<WebAudioRec>(db, AUDIO_STORE, webKey(bookId, item.id));
+      const rec = await idbGet<WebAudioRec>(db, AUDIO_STORE, webKey(bookId, item));
       return !!rec && rec.kind === 'audio' && !!rec.data && rec.data.byteLength > 0;
     }
     const file = audioFile(bookId, item);
@@ -301,7 +407,7 @@ export async function removeOfflineAudio(bookId: string, item: OnlineAudioItem):
     if (Platform.OS === 'web') {
       const db = await getAudioDb();
       if (!db) return;
-      await idbDelete(db, AUDIO_STORE, webKey(bookId, item.id));
+      await idbDelete(db, AUDIO_STORE, webKey(bookId, item));
       return;
     }
     const file = audioFile(bookId, item);
@@ -311,7 +417,7 @@ export async function removeOfflineAudio(bookId: string, item: OnlineAudioItem):
   }
 }
 
-/** 已下载到本机的音频 id 集合 */
+/** 已下载到本机的音频缓存键集合（含版本后缀，与 offlineKeyOf 对应） */
 export async function listOfflineAudioIds(bookId: string): Promise<Set<string>> {
   const out = new Set<string>();
   try {
@@ -336,6 +442,3 @@ export async function listOfflineAudioIds(bookId: string): Promise<Set<string>> 
   }
   return out;
 }
-
-
-

@@ -33,7 +33,11 @@ export type IconName =
   | 'more'
   | 'sync'
   | 'edit'
-  | 'turn';
+  | 'turn'
+  | 'eye'
+  | 'eyeOff'
+  | 'sort'
+  | 'next';
 
 type Props = { name: IconName; size?: number; color?: string; strokeWidth?: number };
 
@@ -197,6 +201,26 @@ export function Icon({ name, size = 18, color = '#6E6E73', strokeWidth = 1.5 }: 
           <Path d="M5 4h9a2 2 0 0 1 2 2v14H6a1 1 0 0 1-1-1V4z" />
           <Path d="M16 9h2a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2h-2" />
           <Path d="M8 9h5M8 13h4" />
+        </>
+      )}
+      {name === 'eye' && (
+        <>
+          <Path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" />
+          <Circle cx="12" cy="12" r="3" />
+        </>
+      )}
+      {name === 'eyeOff' && (
+        <>
+          <Path d="M3 3l18 18" />
+          <Path d="M10.6 5.6A9.8 9.8 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.8M6.4 7.2A16 16 0 0 0 2.5 12S6 18.5 12 18.5c1.3 0 2.5-.3 3.6-.8" />
+          <Path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+        </>
+      )}
+      {name === 'sort' && <Path d="M7 4v16M7 4 4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3" />}
+      {name === 'next' && (
+        <>
+          <Path d="M5 5.5v13l10-6.5-10-6.5z" fill={color} stroke="none" />
+          <Path d="M18.5 5.5v13" />
         </>
       )}
     </Svg>

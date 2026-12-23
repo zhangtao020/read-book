@@ -14,7 +14,7 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ...config,
   name: '藏卷',
   slug: 'cangjuan-reader',
-  version: '0.9.19',
+  version: '0.9.30',
   orientation: 'portrait',
   icon: './assets/icon.png',
   scheme: 'cangjuan',
@@ -22,6 +22,11 @@ export default ({ config }: ConfigContext): ExpoConfig => ({
   ios: {
     supportsTablet: true,
     bundleIdentifier: 'com.cangjuan.reader',
+    // 让「文件」App 能看到藏卷的 Documents 目录，配合「打开所在目录」跳转到 cangjuan-books
+    infoPlist: {
+      UIFileSharingEnabled: true,
+      LSSupportsOpeningDocumentsInPlace: true,
+    },
   },
   android: {
     package: 'com.cangjuan.reader',

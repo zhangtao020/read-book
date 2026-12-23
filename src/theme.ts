@@ -34,6 +34,13 @@ export const fonts = {
     web: '-apple-system, "SF Pro Text", "PingFang SC", system-ui, sans-serif',
     default: 'System',
   }) as string,
+  /** 衬线字：书目刊头、书名、分区标题（编辑式书架新版使用） */
+  serif: Platform.select({
+    ios: 'Songti SC',
+    android: 'serif',
+    web: '"Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif',
+    default: 'serif',
+  }) as string,
 };
 
 /** 数字统一用等宽数字（tabular-nums） */
@@ -61,6 +68,16 @@ export const floatingShadow: ViewStyle = {
 };
 
 export const MAX_WIDTH = 520;
+
+/** 书架首页统一间距：模块之间 / 分区标题到内容 / 底部落款，旧版与编辑式新版共用 */
+export const shelfSpace = {
+  module: 16,
+  moduleDesk: 28,
+  head: 8,
+  headDesk: 10,
+  footer: 20,
+  footerDesk: 28,
+};
 
 /** 书封配色：书封是内容本身，允许有自己的颜色；界面其余部分只用中性色 + 琥珀色 */
 export const coverPalettes = {

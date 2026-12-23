@@ -17,10 +17,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, fonts, glassShadow, radius, tabular } from '../theme';
 import type { Book, Folder } from '../types';
 import { folderPasswordValid } from '../folderLock';
+import { cleanUserBookTitle } from '../books/title';
 import { Icon } from '../components/Icon';
 import { Cover } from '../components/Cover';
 import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
 import { useIsDesktop } from '../layout';
+import { useStore } from '../store';
 
 type Props = {
   visible: boolean;
@@ -34,6 +36,7 @@ type Props = {
   onRemovePassword: (folderId: string) => void;
   onOpenBook: (bookId: string) => void;
   onDownloadBook?: (book: Book) => void;
+  onRequestDeleteBook?: (book: Book) => void;
   busyBookId?: string | null;
 };
 
@@ -57,12 +60,14 @@ export function FolderScreen({
   onRemovePassword,
   onOpenBook,
   onDownloadBook,
+  onRequestDeleteBook,
   busyBookId,
 }: Props) {
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
   const { width: winW } = useWindowDimensions();
+  const { renameBook, showToast } = useStore();
 
   const [mounted, setMounted] = useState(visible);
   const [snap, setSnap] = useState<Folder | null>(folder);
@@ -72,12 +77,57 @@ export function FolderScreen({
   const [password2, setPassword2] = useState('');
   const [pwdError, setPwdError] = useState('');
   const [kb, setKb] = useState(0);
+  /** 页内改名：不关闭文件夹、不跳回书架，避免已加锁文件夹需要再次输密码 */
+  const [renameTarget, setRenameTarget] = useState<Book | null>(null);
+  const [renameTitle, setRenameTitle] = useState('');
+  const [renameError, setRenameError] = useState('');
+  const [renameFocused, setRenameFocused] = useState(false);
+  const renameInputRef = useRef<React.ComponentRef<typeof TextInput>>(null);
 
   const anim = useRef(new Animated.Value(0)).current;
   const scrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
   const revealTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const renameFocusTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+
+  const closeRename = () => {
+    if (renameFocusTimer.current) clearTimeout(renameFocusTimer.current);
+    setRenameTarget(null);
+    setRenameTitle('');
+    setRenameError('');
+    setRenameFocused(false);
+    if (Platform.OS !== 'web') Keyboard.dismiss();
+  };
+
+  const openRename = (book: Book) => {
+    if (renameFocusTimer.current) clearTimeout(renameFocusTimer.current);
+    setRenameTarget(book);
+    setRenameTitle(book.title);
+    setRenameError('');
+    setRenameFocused(false);
+    renameFocusTimer.current = setTimeout(() => renameInputRef.current?.focus(), 140);
+  };
+
+  const submitRename = () => {
+    if (!renameTarget) return;
+    const next = cleanUserBookTitle(renameTitle);
+    if (!next) {
+      setRenameError('书名不能为空');
+      return;
+    }
+    if (next === renameTarget.title) {
+      closeRename();
+      return;
+    }
+    const ok = renameBook(renameTarget.id, next);
+    if (!ok) {
+      setRenameError('没有找到这本书，可能已被移出书架');
+      return;
+    }
+    showToast('书名已修改');
+    closeRename();
+  };
 
   // 进入时重置子视图状态；退出动画期间保留当前内容，避免页面在关闭瞬间闪回列表
   useEffect(() => {
@@ -88,6 +138,11 @@ export function FolderScreen({
       setPassword2('');
       setPwdError('');
       setKb(0);
+      if (renameFocusTimer.current) clearTimeout(renameFocusTimer.current);
+      setRenameTarget(null);
+      setRenameTitle('');
+      setRenameError('');
+      setRenameFocused(false);
       if (folder) setSnap(folder);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -213,6 +268,10 @@ export function FolderScreen({
   };
 
   const handleRequestClose = () => {
+    if (renameTarget) {
+      closeRename();
+      return;
+    }
     if (mode !== 'list') {
       backToList();
       return;
@@ -392,39 +451,61 @@ export function FolderScreen({
                           </Text>
                         </View>
                       </Pressable>
-                      {onDownloadBook ? (
+                      <View style={styles.rowActions}>
                         <Pressable
-                          testID={`folder-download-${b.id}`}
-                          onPress={() => onDownloadBook(b)}
-                          disabled={busyBookId === b.id}
-                          style={({ pressed }) => [
-                            styles.rowBtn,
-                            busyBookId === b.id && { opacity: 0.55 },
-                            pressed && styles.pressed,
-                          ]}
+                          testID={`folder-rename-${b.id}`}
+                          onPress={() => openRename(b)}
+                          style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
                           accessibilityRole="button"
-                          accessibilityLabel={`下载 ${b.title} 到本机`}
+                          accessibilityLabel={`修改 ${b.title} 的书名`}
                         >
-                          {busyBookId === b.id ? (
-                            <ActivityIndicator size="small" color={colors.tint} />
-                          ) : (
-                            <Icon name="download" size={15} color={colors.ink2} strokeWidth={2} />
-                          )}
+                          <Icon name="edit" size={15} color={colors.ink2} strokeWidth={2} />
                         </Pressable>
-                      ) : null}
-                      <Pressable
-                        onPress={() => onRemoveBook(data.id, b.id)}
-                        style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
-                        accessibilityRole="button"
-                        accessibilityLabel={`从文件夹移出${b.title}`}
-                      >
-                        <Icon name="minus" size={16} color={colors.ink2} />
-                      </Pressable>
+                        {onDownloadBook ? (
+                          <Pressable
+                            testID={`folder-download-${b.id}`}
+                            onPress={() => onDownloadBook(b)}
+                            disabled={busyBookId === b.id}
+                            style={({ pressed }) => [
+                              styles.rowBtn,
+                              busyBookId === b.id && { opacity: 0.55 },
+                              pressed && styles.pressed,
+                            ]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`下载 ${b.title} 到本机`}
+                          >
+                            {busyBookId === b.id ? (
+                              <ActivityIndicator size="small" color={colors.tint} />
+                            ) : (
+                              <Icon name="download" size={15} color={colors.ink2} strokeWidth={2} />
+                            )}
+                          </Pressable>
+                        ) : null}
+                        <Pressable
+                          onPress={() => onRemoveBook(data.id, b.id)}
+                          style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`从文件夹移出${b.title}`}
+                        >
+                          <Icon name="minus" size={16} color={colors.ink2} />
+                        </Pressable>
+                        {onRequestDeleteBook ? (
+                          <Pressable
+                            testID={`folder-delete-${b.id}`}
+                            onPress={() => onRequestDeleteBook(b)}
+                            style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
+                            accessibilityRole="button"
+                            accessibilityLabel={`删除 ${b.title}`}
+                          >
+                            <Icon name="trash" size={15} color={colors.error} />
+                          </Pressable>
+                        ) : null}
+                      </View>
                     </View>
                   ))}
                 </View>
               )}
-              <Text style={styles.note}>移出文件夹不会删除书籍，书仍保留在你的书架上。</Text>
+              <Text style={styles.note}>移出文件夹不会删除书籍；点垃圾桶可彻底删除这本书。</Text>
             </>
           ) : mode === 'lock' ? (
             <>
@@ -592,6 +673,121 @@ export function FolderScreen({
             </Pressable>
           </View>
         ) : null}
+
+        {/* 页内改名弹层：留在当前文件夹页面，不解锁/跳转回书架 */}
+        {renameTarget ? (
+          <View style={[styles.renameLayer, desktop && styles.renameLayerDesk]}>
+            <Pressable
+              style={styles.renameBackdrop}
+              onPress={closeRename}
+              accessibilityRole="button"
+              accessibilityLabel="关闭修改书名"
+            />
+            <View
+              testID="folder-rename-sheet"
+              style={[
+                styles.renameSheet,
+                desktop && styles.renameSheetDesk,
+                { marginBottom: desktop ? 0 : (kbOn ? kb : 0) + Math.max(insets.bottom, 12) + 8 },
+              ]}
+            >
+              {!desktop ? <View style={styles.renameGrab} /> : null}
+              <View style={styles.renameHead}>
+                <View style={styles.renameHeadIcon}>
+                  <Icon name="edit" size={18} color={colors.ink} />
+                </View>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Text style={styles.renameTitle}>修改书名</Text>
+                  <Text style={styles.renameSub} numberOfLines={1}>
+                    原书名：{renameTarget.title}
+                  </Text>
+                </View>
+                <Pressable
+                  testID="folder-rename-close"
+                  onPress={closeRename}
+                  style={({ pressed }) => [styles.renameCloseBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="关闭修改书名"
+                >
+                  <Icon name="close" size={15} color={colors.ink2} />
+                </Pressable>
+              </View>
+
+              <View
+                style={[
+                  styles.renameField,
+                  renameFocused && styles.renameFieldFocused,
+                  renameError ? styles.renameFieldError : null,
+                ]}
+              >
+                <TextInput
+                  ref={renameInputRef}
+                  testID="rename-book-input"
+                  value={renameTitle}
+                  onChangeText={(v) => {
+                    setRenameTitle(v);
+                    if (renameError) setRenameError('');
+                  }}
+                  onFocus={() => setRenameFocused(true)}
+                  onBlur={() => setRenameFocused(false)}
+                  onSubmitEditing={submitRename}
+                  placeholder="输入新的书名"
+                  placeholderTextColor={colors.ink3}
+                  maxLength={80}
+                  returnKeyType="done"
+                  selectTextOnFocus
+                  style={styles.renameInput}
+                  selectionColor={colors.tint}
+                  accessibilityLabel="书名输入框"
+                />
+                {renameTitle ? (
+                  <Pressable
+                    testID="rename-book-clear"
+                    onPress={() => {
+                      setRenameTitle('');
+                      setRenameError('');
+                      renameInputRef.current?.focus();
+                    }}
+                    hitSlop={8}
+                    style={({ pressed }) => [styles.renameClearBtn, pressed && styles.pressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel="清空书名"
+                  >
+                    <Icon name="close" size={13} color={colors.ink2} />
+                  </Pressable>
+                ) : null}
+              </View>
+              {renameError ? (
+                <Text testID="rename-book-error" style={styles.renameError}>
+                  {renameError}
+                </Text>
+              ) : (
+                <Text style={styles.renameHint}>只修改书架上的显示名称，不改动正文与阅读进度。</Text>
+              )}
+
+              <View style={styles.renameActions}>
+                <Pressable
+                  testID="rename-book-cancel"
+                  onPress={closeRename}
+                  style={({ pressed }) => [styles.renameCancelBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="取消修改书名"
+                >
+                  <Text style={styles.renameCancelTxt}>取消</Text>
+                </Pressable>
+                <Pressable
+                  testID="rename-book-save"
+                  onPress={submitRename}
+                  style={({ pressed }) => [styles.renameSaveBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="保存书名"
+                >
+                  <Text style={styles.renameSaveTxt}>保存</Text>
+                </Pressable>
+              </View>
+            </View>
+          </View>
+        ) : null}
       </Animated.View>
     </Modal>
   );
@@ -728,9 +924,9 @@ const styles = StyleSheet.create({
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 12,
+    gap: 10,
     padding: 10,
-    paddingRight: 12,
+    paddingRight: 10,
     borderRadius: radius.panel,
     borderWidth: 1,
     borderColor: colors.hairline,
@@ -743,10 +939,11 @@ const styles = StyleSheet.create({
   rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 },
   bookTitle: { fontSize: 15, fontWeight: '700', color: colors.ink, fontFamily: fonts.sans },
   bookSub: { fontSize: 12, color: colors.ink2, marginTop: 3, fontFamily: fonts.sans },
+  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   rowBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 18,
+    width: 32,
+    height: 32,
+    borderRadius: 16,
     backgroundColor: colors.well,
     alignItems: 'center',
     justifyContent: 'center',
@@ -873,6 +1070,138 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   removeLockTxt: { fontSize: 14, fontWeight: '600', color: colors.error, fontFamily: fonts.sans },
+
+  renameLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    zIndex: 40,
+  },
+  renameLayerDesk: { justifyContent: 'center' },
+  renameBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(22,20,16,0.28)',
+  },
+  renameSheet: {
+    width: '100%',
+    maxWidth: 560,
+    backgroundColor: colors.glass,
+    borderTopLeftRadius: radius.hero,
+    borderTopRightRadius: radius.hero,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: colors.hairline,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 16,
+    zIndex: 41,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 -18px 50px rgba(20,18,14,0.18)' } as any)
+      : {
+          shadowColor: '#14120E',
+          shadowOpacity: 0.18,
+          shadowRadius: 24,
+          shadowOffset: { width: 0, height: -8 },
+          elevation: 18,
+        }),
+  },
+  renameSheetDesk: {
+    maxWidth: 420,
+    borderRadius: radius.hero,
+    borderBottomWidth: 1,
+    paddingTop: 18,
+    paddingBottom: 20,
+  },
+  renameGrab: {
+    alignSelf: 'center',
+    width: 34,
+    height: 4,
+    borderRadius: 2,
+    backgroundColor: colors.hairline,
+    marginBottom: 12,
+  },
+  renameHead: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  renameHeadIcon: {
+    width: 40,
+    height: 40,
+    borderRadius: 12,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameTitle: { fontFamily: fonts.sans, fontSize: 19, lineHeight: 25, fontWeight: '700', color: colors.ink },
+  renameSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 18, color: colors.ink2, marginTop: 1 },
+  renameCloseBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameField: {
+    height: 48,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.cream,
+    paddingLeft: 14,
+    paddingRight: 8,
+    flexDirection: 'row',
+    alignItems: 'center',
+    marginTop: 14,
+  },
+  renameFieldFocused: { borderColor: colors.tint },
+  renameFieldError: { borderColor: colors.error },
+  renameInput: {
+    flex: 1,
+    minWidth: 0,
+    height: '100%',
+    fontFamily: fonts.sans,
+    fontSize: 16,
+    color: colors.ink,
+    paddingVertical: 0,
+    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : null),
+  },
+  renameClearBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  renameHint: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, color: colors.ink2, marginTop: 8 },
+  renameError: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 17, color: colors.error, marginTop: 8 },
+  renameActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
+  renameCancelBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: radius.control,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.glass,
+  },
+  renameCancelTxt: { fontFamily: fonts.sans, fontSize: 15, fontWeight: '600', color: colors.ink2 },
+  renameSaveBtn: {
+    flex: 1,
+    height: 46,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.ink,
+  },
+  renameSaveTxt: { fontFamily: fonts.sans, fontSize: 15, fontWeight: '700', color: colors.cream },
 
   footer: {
     paddingHorizontal: 16,

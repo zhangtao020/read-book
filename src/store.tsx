@@ -25,7 +25,8 @@ import {
 } from './books/download';
 import { loginAccount, registerAccount, logoutAccount, type AuthResult, type AuthUser } from './api/auth';
 import { cacheBookOffline, importBookFile, pickBookFiles, type OfflineDownloadProgress } from './books/importer';
-import { getBookContentBytes, hasBookContent, loadBookContent, saveBookContent } from './books/storage';
+import { getBookContentBytes, hasBookContent, loadBookContent, removeBookContent, saveBookContent } from './books/storage';
+import { cleanUserBookTitle, pickBookTitle } from './books/title';
 import { DEFAULT_VOICE, normalizeRate, normalizeVoice } from './audio/voices';
 import { clampLineSpacing, LINE_SPACING_DEFAULT } from './reader/prefs';
 import { createFolderLock, normalizeFolderLock } from './folderLock';
@@ -58,6 +59,8 @@ type DataPersisted = {
   lastSyncedAt?: number | null;
   /** 已保存本机、但还没同步到云端的正文书籍 id（刷新/断网后自动续传） */
   pendingUploads?: string[];
+  /** 已删除书籍的墓碑 id：防止离线/多端合并时被旧云端快照重新带回来 */
+  deletedBookIds?: string[];
 };
 
 const DEFAULT_PREFS: ReaderPrefs = {
@@ -68,6 +71,7 @@ const DEFAULT_PREFS: ReaderPrefs = {
   turn: 'slide',
   voice: DEFAULT_VOICE,
   ttsRate: 1,
+  shelfStyle: 'auto',
 };
 
 function normalizePrefs(raw: Partial<ReaderPrefs> | null | undefined): ReaderPrefs {
@@ -82,6 +86,9 @@ function normalizePrefs(raw: Partial<ReaderPrefs> | null | undefined): ReaderPre
     turn: ['slide', 'curl', 'cover', 'fade', 'none', 'scroll'].includes(String(p.turn)) ? p.turn! : 'slide',
     voice: normalizeVoice(p.voice),
     ttsRate: normalizeRate(p.ttsRate),
+    shelfStyle: ['auto', 'classic', 'editorial'].includes(String(p.shelfStyle))
+      ? (p.shelfStyle as ReaderPrefs['shelfStyle'])
+      : 'auto',
   };
 }
 
@@ -119,6 +126,9 @@ type StoreValue = {
   logout: () => Promise<void>;
   tab: TabKey;
   setTab: (t: TabKey) => void;
+  /** 听书 Tab 当前打开的在线小说 id（章节页）；null = 停留在听书馆书架 */
+  listenNovelId: number | null;
+  setListenNovelId: (id: number | null) => void;
   shelf: Book[];
   addToShelf: (b: Book) => boolean;
   addDownloadedBook: (b: Book, chapters: Chapter[]) => Promise<{ ok: boolean; error?: string }>;
@@ -126,6 +136,10 @@ type StoreValue = {
   flushPendingUploads: () => Promise<void>;
   inShelf: (id: string) => boolean;
   updateProgress: (id: string, progress: number, at?: string) => void;
+  /** 修改书架上的书名；只更新展示元数据并同步云端，不改正文与进度 */
+  renameBook: (id: string, title: string) => boolean;
+  /** 删除书籍：从书架/文件夹/待补传队列移除，并删除本机正文；返回是否删到了书 */
+  deleteBook: (id: string) => Promise<boolean>;
   folders: Folder[];
   createFolder: (name: string, password?: string) => string | null;
   setFolderPassword: (id: string, password: string) => boolean;
@@ -267,6 +281,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [dataReadyUserId, setDataReadyUserId] = useState<string | null>(null);
   const [tab, setTab] = useState<TabKey>('shelf');
+  const [listenNovelId, setListenNovelId] = useState<number | null>(null);
   const [shelf, setShelf] = useState<Book[]>([]);
   const [folders, setFolders] = useState<Folder[]>([]);
   const [prefs, setPrefsState] = useState<ReaderPrefs>(DEFAULT_PREFS);
@@ -284,6 +299,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<{ msg: string; key: number } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingUploads, setPendingUploads] = useState<string[]>([]);
+  const [deletedBookIds, setDeletedBookIds] = useState<string[]>([]);
   const [downloadProgress, setDownloadProgress] = useState<Record<string, DownloadProgress>>({});
   const [offlineBookStates, setOfflineBookStates] = useState<Record<string, OfflineBookState>>({});
   const [offlineRunning, setOfflineRunning] = useState(false);
@@ -297,6 +313,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const foldersRef = useRef(folders);
   foldersRef.current = folders;
   const pendingUploadsRef = useRef<Set<string>>(new Set());
+  const deletedBookIdsRef = useRef<string[]>([]);
   const pendingNotifyRef = useRef<Set<string>>(new Set());
   const pendingRetryAtRef = useRef<Record<string, number>>({});
   const uploadFlushRef = useRef(false);
@@ -311,6 +328,19 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const syncDirtyRef = useRef(false);
   const pushTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const offlineRunRef = useRef<Promise<{ total: number; downloaded: number; failed: number; error?: string }> | null>(null);
+
+  const rememberDeletedBook = useCallback((id: string) => {
+    const next = Array.from(new Set([...deletedBookIdsRef.current, id])).slice(-2000);
+    deletedBookIdsRef.current = next;
+    setDeletedBookIds(next);
+  }, []);
+
+  const forgetDeletedBook = useCallback((id: string) => {
+    if (!deletedBookIdsRef.current.includes(id)) return;
+    const next = deletedBookIdsRef.current.filter((x) => x !== id);
+    deletedBookIdsRef.current = next;
+    setDeletedBookIds(next);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast({ msg, key: Date.now() });
@@ -329,6 +359,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     setAuthUser(null);
     setDataReadyUserId(null);
     setTab('shelf');
+    setListenNovelId(null);
     setReaderId(null);
     setShelf([]);
     shelfRef.current = [];
@@ -338,6 +369,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     pendingNotifyRef.current = new Set();
     pendingRetryAtRef.current = {};
     setPendingUploads([]);
+    deletedBookIdsRef.current = [];
+    setDeletedBookIds([]);
     reconciledUserIdRef.current = '';
     reconcileBusyRef.current = false;
     syncDirtyRef.current = false;
@@ -386,6 +419,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     pendingNotifyRef.current = new Set();
     pendingRetryAtRef.current = {};
     setPendingUploads(Array.from(pendingSet));
+    const storedDeleted =
+      dp && Array.isArray(dp.deletedBookIds)
+        ? Array.from(new Set(dp.deletedBookIds.filter((id): id is string => typeof id === 'string' && !!id && !id.startsWith('demo:'))))
+        : [];
+    deletedBookIdsRef.current = storedDeleted;
+    setDeletedBookIds(storedDeleted);
     shelfRef.current = books;
     foldersRef.current = fs;
     syncDirtyRef.current = dirty;
@@ -402,7 +441,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     syncingRef.current = true;
     setSyncStatus('syncing');
     try {
-      const res = await pushSync(baseRef.current, shelfRef.current, foldersRef.current, token);
+      const res = await pushSync(baseRef.current, shelfRef.current, foldersRef.current, token, deletedBookIdsRef.current);
       if (authTokenRef.current !== token) return false;
       if (!res.ok) {
         if (res.status === 401) handleUnauthorized();
@@ -496,6 +535,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           syncDirty: syncDirtyRef.current,
           lastSyncedAt: lastSyncedAtRef.current,
           pendingUploads: Array.from(next),
+          deletedBookIds: deletedBookIdsRef.current,
         };
         AsyncStorage.setItem(DATA_KEY_PREFIX + uid, JSON.stringify(data)).catch(() => {});
       }
@@ -544,6 +584,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       authUserRef.current = user;
       await loadUserData(user.id);
       setTab('shelf');
+      setListenNovelId(null);
       setAuthToken(token);
       setAuthUser(user);
       setSyncStatus('idle');
@@ -653,11 +694,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         syncDirty: syncDirtyRef.current,
         lastSyncedAt,
         pendingUploads,
+        deletedBookIds,
       };
       AsyncStorage.setItem(DATA_KEY_PREFIX + uid, JSON.stringify(data)).catch(() => {});
     }, 300);
     return () => clearTimeout(t);
-  }, [hydrated, authUser, dataReadyUserId, shelf, folders, lastSyncedAt, pendingUploads]);
+  }, [hydrated, authUser, dataReadyUserId, shelf, folders, lastSyncedAt, pendingUploads, deletedBookIds]);
 
   /* ---------- 云端同步 ---------- */
   const syncNow = useCallback(
@@ -693,7 +735,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
         const rawRemoteBooks = sanitizeBooks(snap.books);
         const rawRemoteFolders = sanitizeFolders(snap.folders);
-        const remoteBooks = stripDemoBooks(rawRemoteBooks);
+        const remoteDeleted = Array.isArray(snap.deletedBookIds)
+          ? snap.deletedBookIds.filter((id): id is string => typeof id === 'string' && !!id)
+          : [];
+        const allDeleted = Array.from(new Set([...deletedBookIdsRef.current, ...remoteDeleted])).slice(-2000);
+        deletedBookIdsRef.current = allDeleted;
+        setDeletedBookIds(allDeleted);
+        const remoteBooks = stripDemoBooks(rawRemoteBooks).filter((b) => !allDeleted.includes(b.id));
         const remoteFolders = stripDemoFolders(rawRemoteFolders);
         const remoteHadDemo = hadDemoRefs(rawRemoteBooks, remoteBooks, rawRemoteFolders, remoteFolders);
 
@@ -720,7 +768,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         }
 
         // 本机有离线改动：合并书架（按 id 取并集，进度取较新），文件夹以本机为准（支持删除）
-        const mergedBooks = mergeBooks(shelfRef.current, remoteBooks);
+        const mergedBooks = mergeBooks(shelfRef.current, remoteBooks).filter((b) => !allDeleted.includes(b.id));
         const mergedFolders = stripDemoFolders(foldersRef.current);
         shelfRef.current = mergedBooks;
         foldersRef.current = mergedFolders;
@@ -884,13 +932,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const addToShelf = useCallback(
     (b: Book) => {
       if (shelfRef.current.some((x) => x.id === b.id)) return false;
+      forgetDeletedBook(b.id);
       const next = [{ ...b, progress: b.progress ?? 0, at: b.at ?? '', progressAt: b.progressAt ?? 0 }, ...shelfRef.current];
       shelfRef.current = next;
       setShelf(next);
       markDirty();
       return true;
     },
-    [markDirty]
+    [markDirty, forgetDeletedBook]
   );
 
   const addDownloadedBook = useCallback(
@@ -905,12 +954,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         ? {
             ...existing,
             ...book,
+            // 已有书名（含用户手动改名）优先，避免下载解析出的元数据把书名改坏
+            title: pickBookTitle(existing.title, book.title),
             progress: existing.progress ?? 0,
             at: existing.at ?? '',
             progressAt: existing.progressAt ?? 0,
           }
-        : { ...book, progress: book.progress ?? 0, at: book.at ?? '', progressAt: Date.now() };
+        : { ...book, title: pickBookTitle(book.title), progress: book.progress ?? 0, at: book.at ?? '', progressAt: Date.now() };
       const next = [merged, ...shelfRef.current.filter((b) => b.id !== book.id)];
+      forgetDeletedBook(book.id);
       shelfRef.current = next;
       setShelf(next);
       markDirty();
@@ -918,7 +970,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       queueBookUpload(merged.id);
       return { ok: true };
     },
-    [markDirty, queueBookUpload]
+    [markDirty, queueBookUpload, forgetDeletedBook]
   );
 
   /**
@@ -988,13 +1040,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         report({ stage: 'request' });
         const prepared = await prepareZlibBookDownload(book, base, (p) => report(p), authTokenRef.current || undefined);
         if (!prepared.ok || !prepared.book) return { ok: false, error: prepared.error || '下载失败' };
+        const preparedBook = prepared.book;
         report({ stage: 'saving' });
         // iOS 浏览器会拦截/悄悄放到下载项，改为在完成面板里由用户点「保存到“文件”」走系统分享面板，避免双份文件
         if (webSavePlatform() !== 'ios') {
           triggerWebFileDownload(base, prepared.file, prepared.name || book.title);
         }
         if (prepared.chapters && prepared.chapters.length) {
-          const added = await addDownloadedBook(prepared.book, prepared.chapters);
+          const added = await addDownloadedBook(preparedBook, prepared.chapters);
           if (!added.ok) return { ok: false, error: added.error || '正文保存失败' };
           return {
             ok: true,
@@ -1014,14 +1067,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               b.id === book.id
                 ? {
                     ...b,
-                    ...prepared.book,
+                    ...preparedBook,
+                    title: pickBookTitle(b.title, preparedBook.title),
                     progress: b.progress ?? 0,
                     at: b.at ?? '',
                     progressAt: b.progressAt ?? 0,
                   }
                 : b
             )
-          : [prepared.book, ...shelfRef.current];
+          : [{ ...preparedBook, title: pickBookTitle(preparedBook.title, book.title) }, ...shelfRef.current];
         shelfRef.current = next;
         setShelf(next);
         markDirty();
@@ -1200,6 +1254,64 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       markDirty();
     },
     [markDirty]
+  );
+
+  const renameBook = useCallback(
+    (id: string, rawTitle: string) => {
+      const title = cleanUserBookTitle(rawTitle);
+      if (!title) return false;
+      const current = shelfRef.current.find((b) => b.id === id);
+      if (!current) return false;
+      if (current.title === title) return true;
+      const next = shelfRef.current.map((b) => (b.id === id ? { ...b, title } : b));
+      shelfRef.current = next;
+      setShelf(next);
+      markDirty();
+      return true;
+    },
+    [markDirty]
+  );
+
+  const deleteBook = useCallback(
+    async (id: string) => {
+      if (!id) return false;
+      const current = shelfRef.current.find((b) => b.id === id);
+      if (!current) return false;
+      const next = shelfRef.current.filter((b) => b.id !== id);
+      shelfRef.current = next;
+      setShelf(next);
+      const nextFolders = foldersRef.current.map((f) =>
+        f.bookIds.includes(id) ? { ...f, bookIds: f.bookIds.filter((x) => x !== id) } : f
+      );
+      foldersRef.current = nextFolders;
+      setFolders(nextFolders);
+      rememberDeletedBook(id);
+      if (pendingUploadsRef.current.has(id)) {
+        const nextPending = new Set(pendingUploadsRef.current);
+        nextPending.delete(id);
+        pendingUploadsRef.current = nextPending;
+        setPendingUploads(Array.from(nextPending));
+      }
+      pendingNotifyRef.current.delete(id);
+      delete pendingRetryAtRef.current[id];
+      setDownloadProgress((prev) => {
+        if (!(id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+      setOfflineBookStates((prev) => {
+        if (!(id in prev)) return prev;
+        const copy = { ...prev };
+        delete copy[id];
+        return copy;
+      });
+      setReaderId((prev) => (prev === id ? null : prev));
+      await removeBookContent(id);
+      markDirty();
+      return true;
+    },
+    [markDirty, rememberDeletedBook]
   );
 
   /* ---------- 文件夹 ---------- */
@@ -1518,12 +1630,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       logout,
       tab,
       setTab,
+      listenNovelId,
+      setListenNovelId,
       shelf,
       addToShelf,
       addDownloadedBook,
       flushPendingUploads,
       inShelf,
       updateProgress,
+      renameBook,
+      deleteBook,
       folders,
       createFolder,
       setFolderPassword,
@@ -1563,12 +1679,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       register,
       logout,
       tab,
+      listenNovelId,
       shelf,
       addToShelf,
       addDownloadedBook,
       flushPendingUploads,
       inShelf,
       updateProgress,
+      renameBook,
+      deleteBook,
       folders,
       createFolder,
       setFolderPassword,

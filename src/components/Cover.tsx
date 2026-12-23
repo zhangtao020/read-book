@@ -170,11 +170,14 @@ export function Cover({
   size = 'sm',
   width,
   style,
+  radius = COVER_RADIUS,
 }: {
   book: Pick<Book, 'id' | 'title' | 'author'>;
   size?: Size;
   width?: number;
   style?: StyleProp<ViewStyle>;
+  /** 书封圆角；默认 8，编辑式书架传 2 */
+  radius?: number;
 }) {
   const [measured, setMeasured] = useState(0);
   const W = width ?? (measured || FALLBACK_W[size]);
@@ -204,7 +207,7 @@ export function Cover({
         {
           width: '100%',
           aspectRatio: 3 / 4.3,
-          borderRadius: COVER_RADIUS,
+          borderRadius: radius,
           backgroundColor: palette.bg,
           shadowColor: '#111113',
           shadowOpacity: 0.16,
@@ -215,7 +218,7 @@ export function Cover({
         style,
       ]}
     >
-      <View style={styles.clip}>
+      <View style={[styles.clip, { borderRadius: radius }]}>
         {tiny ? (
           <TinyLayout parts={parts} palette={palette} W={W} H={H} />
         ) : (
@@ -662,7 +665,6 @@ function FullLayout({
 const styles = StyleSheet.create({
   clip: {
     flex: 1,
-    borderRadius: COVER_RADIUS,
     overflow: 'hidden',
     backgroundColor: 'transparent',
   },

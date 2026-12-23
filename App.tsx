@@ -6,6 +6,7 @@ import { StoreProvider, useStore } from './src/store';
 import { listenSession } from './src/audio/listenSession';
 import { ListenMiniBar } from './src/components/ListenMiniBar';
 import { onlineAudioSession } from './src/audio/onlineSession';
+import { parseSessionBookId } from './src/audio/listenLibrary';
 import { OnlineAudioMiniBar } from './src/components/OnlineAudioMiniBar';
 import { BootSplash } from './src/components/BootSplash';
 import { TabBar } from './src/components/TabBar';
@@ -15,12 +16,26 @@ import { DesktopSidebar } from './src/components/DesktopSidebar';
 import { useIsDesktop } from './src/layout';
 import { ToastHost } from './src/components/ToastHost';
 import { ShelfScreen } from './src/screens/ShelfScreen';
+import { ListenScreen } from './src/screens/ListenScreen';
 import { SearchScreen } from './src/screens/SearchScreen';
 import { MeScreen } from './src/screens/MeScreen';
 import { ReaderScreen } from './src/screens/ReaderScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { InkGrain } from './src/components/InkGrain';
-import { colors, MAX_WIDTH } from './src/theme';
+import { colors, MAX_WIDTH, readerThemes } from './src/theme';
+import { editorialColors } from './src/editorialTheme';
+import { useShelfVariant } from './src/shelfVariant';
+
+/** 根据纸面颜色判断是否需要浅色状态栏图标（深色背景配白字） */
+function isDarkHexColor(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 128;
+}
 
 let bootPlayed = false;
 
@@ -40,17 +55,44 @@ function skipBoot(): boolean {
 }
 
 function Shell() {
-  const { tab, setTab, readerId, getBook, openReader, closeReader, prefs, authReady, authUser } = useStore();
+  const { tab, setTab, listenNovelId, setListenNovelId, readerId, getBook, openReader, closeReader, prefs, authReady, authUser } = useStore();
   const book = readerId ? getBook(readerId) : null;
   const [booting, setBooting] = useState(() => !skipBoot());
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const inkMode = !!prefs.inkMode || prefs.theme === 'ink';
+  const shelfVariant = useShelfVariant();
+  // 编辑式书架（偶数日新版）整页是偏暖的纸色 #EFECE2；听书 Tab 的新版 UI 也是同一张纸，
+  // 页面级 chrome 必须同步，否则 iOS PWA/浏览器的状态栏条带仍是旧版画布色，顶部会出现一道浅色断层
+  const editorialShelf = !inkMode && (tab === 'shelf' || tab === 'listen') && shelfVariant === 'editorial';
+  // 听书 Tab 进入章节列表页：全屏视图（隐藏 TabBar，返回键先回听书馆）
+  const listenChaptersOpen = tab === 'listen' && listenNovelId != null;
+  // 阅读器打开时，页面级 chrome（PWA/浏览器状态栏条带、overscroll 底色）跟随当前阅读主题纸色，保持沉浸式
+  const readerTheme = readerId && book
+    ? inkMode
+      ? readerThemes.ink
+      : readerThemes[prefs.theme === 'ink' ? 'paper' : prefs.theme]
+    : null;
+  const chromeBg = readerTheme
+    ? inkMode
+      ? '#E9E8E4'
+      : readerTheme.bg
+    : inkMode
+      ? '#E9E8E4'
+      : editorialShelf
+        ? editorialColors.paper
+        : colors.canvas;
+  const pageTone = editorialShelf ? { backgroundColor: editorialColors.paper } : null;
+  const readerDark = !!readerTheme && isDarkHexColor(readerTheme.bg);
   const sessionSnap = useSyncExternalStore(listenSession.subscribe, listenSession.getSnapshot, listenSession.getSnapshot);
+  // 首页书架改由悬浮音频图标承接（点击打开书籍详情），其他页签仍显示底部迷你条；
+  // 听书 Tab 的章节页自带迷你播放条，不再叠一条朗读条
   const showListenBar =
     Platform.OS !== 'web' &&
     !!authUser &&
     !readerId &&
+    tab !== 'shelf' &&
+    !listenChaptersOpen &&
     !!sessionSnap &&
     (sessionSnap.phase === 'loading' || sessionSnap.phase === 'playing' || sessionSnap.phase === 'paused');
   const listenBarBottom = desktop ? 20 : Math.max(insets.bottom, 8) + 12 + 62 + 8;
@@ -61,10 +103,13 @@ function Shell() {
     onlineAudioSession.getSnapshot,
     onlineAudioSession.getSnapshot
   );
+  // 听书 Tab 自己的章节页已有两种风格的迷你条；其它页签仍显示经典迷你条
   const onlineActive =
     Platform.OS !== 'web' &&
     !!authUser &&
     !readerId &&
+    tab !== 'shelf' &&
+    tab !== 'listen' &&
     !!onlineSnap &&
     (onlineSnap.phase === 'loading' || onlineSnap.phase === 'playing' || onlineSnap.phase === 'paused');
   const onlineBarBottom = showListenBar ? listenBarBottom + 64 : listenBarBottom;
@@ -77,19 +122,23 @@ function Shell() {
     }
   }, [authReady, authUser]);
 
-  /* 全局墨水屏模式：Web 端给根节点加灰阶滤镜；所有端再由 InkGrain 覆盖一层纸张颗粒 */
+  /* 全局墨水屏滤镜 + 页面级主题色：Web 端同步所有 theme-color、html/body/#root 背景，
+     让 iOS/Android 浏览器与 PWA 的顶部状态栏条带跟随当前阅读背景（夜间即纯黑沉浸） */
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     const root = document.documentElement;
     root.classList.toggle('cangjuan-ink', inkMode);
-    const meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null;
-    if (meta) meta.content = inkMode ? '#E9E8E4' : '#F4F2ED';
-    const style = document.body.style;
-    style.backgroundColor = inkMode ? '#E9E8E4' : '';
+    const metas = Array.from(document.querySelectorAll('meta[name="theme-color"]')) as HTMLMetaElement[];
+    for (const meta of metas) meta.setAttribute('content', chromeBg);
+    const body = document.body;
+    body.style.backgroundColor = chromeBg;
+    root.style.backgroundColor = chromeBg;
+    const rootEl = document.getElementById('root');
+    if (rootEl) rootEl.style.backgroundColor = chromeBg;
     return () => {
       root.classList.remove('cangjuan-ink');
     };
-  }, [inkMode]);
+  }, [inkMode, chromeBg]);
 
   const nativeInkStyle =
     inkMode && Platform.OS !== 'web'
@@ -104,6 +153,10 @@ function Shell() {
         closeReader();
         return true;
       }
+      if (listenChaptersOpen) {
+        setListenNovelId(null);
+        return true;
+      }
       if (tab !== 'shelf') {
         setTab('shelf');
         return true;
@@ -111,12 +164,23 @@ function Shell() {
       return false;
     });
     return () => sub.remove();
-  }, [readerId, tab, closeReader, setTab]);
+  }, [readerId, tab, listenChaptersOpen, closeReader, setTab, setListenNovelId]);
+
+  const screen =
+    tab === 'shelf' ? (
+      <ShelfScreen />
+    ) : tab === 'listen' ? (
+      <ListenScreen />
+    ) : tab === 'search' ? (
+      <SearchScreen />
+    ) : (
+      <MeScreen />
+    );
 
   return (
-    <View style={[styles.stage, desktop && styles.stageDesktop]}>
-      <View style={[styles.app, desktop && styles.appDesktop, nativeInkStyle]}>
-        <StatusBar style="dark" />
+    <View style={[styles.stage, desktop && styles.stageDesktop, pageTone]}>
+      <View style={[styles.app, desktop && styles.appDesktop, nativeInkStyle, pageTone]}>
+        <StatusBar style={readerDark ? 'light' : 'dark'} />
         {!authReady ? (
           <View style={{ flex: 1, backgroundColor: colors.canvas }} />
         ) : !authUser ? (
@@ -127,29 +191,21 @@ function Shell() {
         ) : desktop ? (
           <View style={styles.desktopRow}>
             <DesktopSidebar />
-            <View style={styles.desktopMain}>
-              <View style={styles.screen}>
-                {tab === 'shelf' ? <ShelfScreen /> : tab === 'search' ? <SearchScreen /> : <MeScreen />}
-              </View>
+            <View style={[styles.desktopMain, pageTone]}>
+              <View style={[styles.screen, pageTone]}>{screen}</View>
               <ToastHost />
             </View>
           </View>
         ) : (
           <>
-            <View style={styles.screen}>
+            <View style={[styles.screen, pageTone]}>
               {Platform.OS === 'web' ? (
-                <PullToRefresh onRefresh={refreshWebApp}>
-                  {tab === 'shelf' ? <ShelfScreen /> : tab === 'search' ? <SearchScreen /> : <MeScreen />}
-                </PullToRefresh>
-              ) : tab === 'shelf' ? (
-                <ShelfScreen />
-              ) : tab === 'search' ? (
-                <SearchScreen />
+                <PullToRefresh onRefresh={refreshWebApp}>{screen}</PullToRefresh>
               ) : (
-                <MeScreen />
+                screen
               )}
             </View>
-            <TabBar />
+            {listenChaptersOpen ? null : <TabBar />}
             <ToastHost />
           </>
         )}
@@ -158,7 +214,16 @@ function Shell() {
             snap={onlineSnap}
             bottom={onlineBarBottom}
             desktop={desktop}
-            onOpen={() => openReader(onlineSnap.bookId)}
+            onOpen={() => {
+              // 听书 Tab 的在线小说会话没有本地 Book：点迷你条回到听书章节页
+              const nid = parseSessionBookId(onlineSnap.bookId);
+              if (nid != null) {
+                setListenNovelId(nid);
+                setTab('listen');
+                return;
+              }
+              openReader(onlineSnap.bookId);
+            }}
           />
         ) : null}
         {showListenBar && sessionSnap ? (

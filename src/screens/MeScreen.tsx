@@ -17,8 +17,16 @@ import { enterFullscreen, isIOSWeb, isStandalone } from '../webFullscreen';
 import { clampLineSpacing, LINE_SPACING_STEP } from '../reader/prefs';
 import { useIsDesktop } from '../layout';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { shelfVariantForDate } from '../shelfVariant';
+import type { ShelfStyle } from '../types';
 
 const HAIR = StyleSheet.hairlineWidth;
+
+const SHELF_STYLE_OPTIONS: { key: ShelfStyle; label: string }[] = [
+  { key: 'auto', label: '自动' },
+  { key: 'classic', label: '经典版' },
+  { key: 'editorial', label: '新版' },
+];
 
 function formatSyncTime(ts: number | null): string {
   if (!ts) return '尚未同步';
@@ -92,6 +100,21 @@ export function MeScreen() {
   };
   const inkOn = !!prefs.inkMode || prefs.theme === 'ink';
   const pickerTheme = prefs.theme === 'ink' ? 'paper' : prefs.theme;
+  const shelfStyle: ShelfStyle = prefs.shelfStyle || 'auto';
+  const todayShelfVariant = shelfVariantForDate();
+  const shelfStyleDesc =
+    shelfStyle === 'auto'
+      ? `按本地日期奇偶轮换，今天自动显示${todayShelfVariant === 'editorial' ? '新版' : '经典版'}；也可手动固定，立即生效。`
+      : shelfStyle === 'editorial'
+        ? '已手动固定为编辑式新版，切回「自动」恢复按日期轮换。'
+        : '已手动固定为经典版，切回「自动」恢复按日期轮换。';
+
+  const changeShelfStyle = (next: ShelfStyle) => {
+    if (next === shelfStyle) return;
+    setPrefs({ shelfStyle: next });
+    const label = SHELF_STYLE_OPTIONS.find((o) => o.key === next)?.label || next;
+    showToast(next === 'auto' ? '书架首页：按日期自动切换' : `书架首页已切换为${label}`);
+  };
 
   const stepFont = (d: number) => {
     setPrefs({ fontSize: Math.max(15, Math.min(24, prefs.fontSize + d)) });
@@ -408,11 +431,50 @@ export function MeScreen() {
     </>
   );
 
+  const shelfSection = (
+    <>
+      <SectionLabel desk={desktop} label="书架首页" right={shelfStyle === 'auto' ? '按日期自动' : '已手动固定'} />
+      <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
+        <View style={styles.shelfStyleHead}>
+          <View style={styles.iconCol}>
+            <Icon name="shelf" size={18} color={colors.ink2} />
+          </View>
+          <View style={{ flex: 1, minWidth: 0 }}>
+            <Text style={styles.rowTitle}>首页样式</Text>
+            <Text style={styles.shelfStyleSub}>{shelfStyleDesc}</Text>
+          </View>
+        </View>
+        <View style={styles.shelfSeg} testID="shelf-style-segment">
+          {SHELF_STYLE_OPTIONS.map((opt) => {
+            const on = shelfStyle === opt.key;
+            return (
+              <Pressable
+                key={opt.key}
+                testID={`shelf-style-${opt.key}`}
+                onPress={() => changeShelfStyle(opt.key)}
+                accessibilityRole="button"
+                accessibilityState={{ selected: on }}
+                accessibilityLabel={`书架首页样式：${opt.label}`}
+                style={({ pressed }) => [
+                  styles.shelfSegBtn,
+                  on && styles.shelfSegBtnOn,
+                  pressed && !on && { opacity: 0.65 },
+                ]}
+              >
+                <Text style={[styles.shelfSegTxt, on && styles.shelfSegTxtOn]}>{opt.label}</Text>
+              </Pressable>
+            );
+          })}
+        </View>
+      </GlassPanel>
+    </>
+  );
+
   const aboutSection = (
     <>
       <SectionLabel desk={desktop} label="关于" />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
-        <Row icon="pages" title="版本" value="0.9.19" />
+        <Row icon="pages" title="版本" value="0.9.30" />
         <Row icon="sync" title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
         <Row icon="plug" title="书源" value="zlib 内置" last />
       </GlassPanel>
@@ -454,7 +516,8 @@ export function MeScreen() {
             <View style={styles.col}>
               <Rise delay={40}>{accountSection}</Rise>
               <Rise delay={60}>{prefsSection}</Rise>
-              <Rise delay={80}>{displaySection}</Rise>
+              <Rise delay={70}>{shelfSection}</Rise>
+              <Rise delay={90}>{displaySection}</Rise>
               <Rise delay={140}>{aboutSection}</Rise>
             </View>
             <View style={styles.col}>
@@ -466,10 +529,11 @@ export function MeScreen() {
           <>
             <Rise delay={40}>{accountSection}</Rise>
             <Rise delay={60}>{prefsSection}</Rise>
-            <Rise delay={80}>{offlineSection}</Rise>
-            <Rise delay={100}>{displaySection}</Rise>
-            <Rise delay={120}>{syncSection}</Rise>
-            <Rise delay={160}>{aboutSection}</Rise>
+            <Rise delay={70}>{shelfSection}</Rise>
+            <Rise delay={90}>{offlineSection}</Rise>
+            <Rise delay={110}>{displaySection}</Rise>
+            <Rise delay={130}>{syncSection}</Rise>
+            <Rise delay={170}>{aboutSection}</Rise>
           </>
         )}
       </ScrollView>
@@ -621,6 +685,49 @@ const styles = StyleSheet.create({
   secText: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '600', color: colors.ink2 },
   secRight: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, color: colors.tint, fontWeight: '600' },
   panel: { marginHorizontal: 16 },
+  shelfStyleHead: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 12,
+    paddingHorizontal: 16,
+    paddingTop: 14,
+    paddingBottom: 10,
+  },
+  shelfStyleSub: {
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 18,
+    color: colors.ink2,
+    marginTop: 2,
+  },
+  shelfSeg: {
+    flexDirection: 'row',
+    gap: 4,
+    marginHorizontal: 16,
+    marginTop: 2,
+    marginBottom: 14,
+    padding: 4,
+    borderRadius: radius.control,
+    backgroundColor: colors.well,
+    borderWidth: 0.75,
+    borderColor: colors.hairline,
+  },
+  shelfSegBtn: {
+    flex: 1,
+    height: 36,
+    borderRadius: radius.ribbon,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  shelfSegBtnOn: { backgroundColor: colors.ink },
+  shelfSegTxt: {
+    fontFamily: fonts.sans,
+    fontSize: 13.5,
+    lineHeight: 18,
+    fontWeight: '500',
+    color: colors.ink2,
+  },
+  shelfSegTxtOn: { color: colors.cream, fontWeight: '600' },
   offlineLoc: {
     marginHorizontal: 16,
     marginTop: 2,

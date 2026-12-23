@@ -3,6 +3,7 @@ import type { Book, Chapter, Folder } from '../types';
 export type SyncSnapshot = {
   books: Book[];
   folders: Folder[];
+  deletedBookIds?: string[];
   updatedAt: number;
 };
 
@@ -81,7 +82,7 @@ export async function pullSync(
   base: string,
   token?: string
 ): Promise<{ ok: boolean; snapshot?: SyncSnapshot | null; updatedAt?: number; error?: string; status?: number }> {
-  const r = await fetchJson<{ ok?: boolean; state?: { books?: Book[]; folders?: Folder[] } | null; updatedAt?: number; error?: string }>(
+  const r = await fetchJson<{ ok?: boolean; state?: { books?: Book[]; folders?: Folder[]; deletedBookIds?: string[] } | null; updatedAt?: number; error?: string }>(
     `${base.replace(/\/+$/, '')}/api/sync`,
     { headers: { Accept: 'application/json', ...authHeaders(token) } },
     15000
@@ -95,6 +96,9 @@ export async function pullSync(
     snapshot: {
       books: Array.isArray(state.books) ? state.books : [],
       folders: Array.isArray(state.folders) ? state.folders : [],
+      deletedBookIds: Array.isArray(state.deletedBookIds)
+        ? state.deletedBookIds.filter((id): id is string => typeof id === 'string' && !!id)
+        : [],
       updatedAt: r.data.updatedAt || 0,
     },
   };
@@ -104,14 +108,15 @@ export async function pushSync(
   base: string,
   books: Book[],
   folders: Folder[],
-  token?: string
+  token?: string,
+  deletedBookIds: string[] = []
 ): Promise<{ ok: boolean; updatedAt?: number; error?: string; status?: number }> {
   const r = await fetchJson<{ ok?: boolean; updatedAt?: number; error?: string }>(
     `${base.replace(/\/+$/, '')}/api/sync`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json', ...authHeaders(token) },
-      body: JSON.stringify({ books, folders, updatedAt: Date.now() }),
+      body: JSON.stringify({ books, folders, deletedBookIds, updatedAt: Date.now() }),
     },
     20000
   );

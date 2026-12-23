@@ -48,13 +48,16 @@ export type Chapter = {
   ps: string[];
 };
 
-export type TabKey = 'shelf' | 'search' | 'me';
+export type TabKey = 'shelf' | 'listen' | 'search' | 'me';
 
 /** 阅读主题：原纸 / 米黄 / 护眼豆沙绿 / 夜间（墨水屏为独立全局模式） */
 export type ReaderThemeKey = 'paper' | 'sepia' | 'eye' | 'ink' | 'night';
 
 /** 翻页方式：滑动 / 覆盖 / 淡入 / 无动画 / 上下滚动 */
 export type TurnMode = 'slide' | 'curl' | 'cover' | 'fade' | 'none' | 'scroll';
+
+/** 书架首页样式：按本地日期自动轮换 / 手动固定经典版 / 手动固定编辑式新版 */
+export type ShelfStyle = 'auto' | 'classic' | 'editorial';
 
 export type ReaderPrefs = {
   fontSize: number;
@@ -70,6 +73,8 @@ export type ReaderPrefs = {
   voice: string;
   /** 听书语速倍率：0.5–2.0×（步进 0.05×，听书面板滑杆），1 为原速 */
   ttsRate: number;
+  /** 书架首页样式：默认 auto 按日期奇偶轮换，可在「我的」手动固定 */
+  shelfStyle: ShelfStyle;
 };
 
 export type BridgeState = {

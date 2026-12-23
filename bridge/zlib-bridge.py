@@ -838,9 +838,26 @@ def api_sync_pull(srv, uid: str) -> dict:
         "state": {
             "books": data.get("books") if isinstance(data.get("books"), list) else [],
             "folders": data.get("folders") if isinstance(data.get("folders"), list) else [],
+            "deletedBookIds": (
+                [x for x in data.get("deletedBookIds") if isinstance(x, str) and x.strip()]
+                if isinstance(data.get("deletedBookIds"), list)
+                else []
+            ),
         },
         "updatedAt": int(data.get("updatedAt") or 0),
     }
+
+
+def _clean_deleted_book_ids(raw) -> list:
+    if not isinstance(raw, list):
+        return []
+    out = []
+    for item in raw[:2000]:
+        if isinstance(item, str):
+            bid = item.strip()
+            if bid and bid not in out:
+                out.append(bid)
+    return out
 
 
 def api_sync_push(srv, uid: str, payload: dict) -> dict:
@@ -851,9 +868,39 @@ def api_sync_push(srv, uid: str, payload: dict) -> dict:
     if not isinstance(folders, list):
         folders = []
     updated_at = int(time.time() * 1000)
-    state = {"books": books[:5000], "folders": folders[:500], "updatedAt": updated_at}
+    incoming_deleted = _clean_deleted_book_ids(payload.get("deletedBookIds"))
+    path = user_sync_dir(srv, uid) / "state.json"
     with SYNC_LOCK:
-        _write_json_atomic(user_sync_dir(srv, uid) / "state.json", state)
+        old = {}
+        try:
+            if path.is_file():
+                loaded = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    old = loaded
+        except (OSError, json.JSONDecodeError):
+            old = {}
+        merged_deleted = _clean_deleted_book_ids(old.get("deletedBookIds"))
+        for bid in incoming_deleted:
+            if bid not in merged_deleted:
+                merged_deleted.append(bid)
+        # 重新加入书架的书清掉墓碑，避免再次被旧快照过滤掉
+        present_ids = {str(b.get("id")) for b in books if isinstance(b, dict) and b.get("id")}
+        merged_deleted = [x for x in merged_deleted if x not in present_ids][:2000]
+        state = {
+            "books": books[:5000],
+            "folders": folders[:500],
+            "deletedBookIds": merged_deleted,
+            "updatedAt": updated_at,
+        }
+        _write_json_atomic(path, state)
+        # 删除书籍时顺便清掉云端正文，避免留下孤儿文件
+        for bid in merged_deleted:
+            try:
+                content_path = _book_content_path(srv, uid, bid)
+                if content_path.is_file():
+                    content_path.unlink()
+            except OSError:
+                pass
     return {"ok": True, "updatedAt": updated_at}
 
 
