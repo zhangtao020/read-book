@@ -2,11 +2,16 @@ import React from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 
 const GRAIN = require('../../assets/paper-grain.png');
-const GRAIN_NATIVE = require('../../assets/paper-grain-ink.png');
+/** 原生端专用：256×256 颗粒贴图预先平铺 4×4 拼成 1024×1024 的整屏底图（见下方说明） */
+const GRAIN_NATIVE_FULL = require('../../assets/paper-grain-ink-full.png');
 
 /**
  * 全局墨水屏颗粒层：透明噪点贴图平铺覆盖整个应用，呈现电纸书 / 纸张纤维质感。
  * 不拦截任何触摸事件，始终位于所有页面、工具栏与弹窗之上。
+ *
+ * 原生端不再依赖 Image 的 resizeMode="repeat"（iOS 上并不会真正平铺，只会在左上角画一张），
+ * 也不再按窗口尺寸计算网格（iOS 上尺寸可能拿不到 / 首帧为 0，同样只剩左上角一块）；
+ * 改为直接使用预先拼好整张纹理的 GRAIN_NATIVE_FULL，一张图 absoluteFill + cover 铺满。
  */
 export function InkGrain() {
   if (Platform.OS === 'web') {
@@ -35,8 +40,7 @@ export function InkGrain() {
   }
   return (
     <View pointerEvents="none" style={styles.overlay}>
-      {/* iOS Retina 屏上原图颗粒太淡，原生端换用加强版中性颗粒贴图（Web 维持原图） */}
-      <Image source={GRAIN_NATIVE} style={[StyleSheet.absoluteFill, { opacity: 0.82 }]} resizeMode="repeat" />
+      <Image source={GRAIN_NATIVE_FULL} style={styles.grainImage} resizeMode="cover" fadeDuration={0} />
     </View>
   );
 }
@@ -50,5 +54,14 @@ const styles = StyleSheet.create({
     bottom: 0,
     zIndex: 9999,
     pointerEvents: 'none',
+    overflow: 'hidden',
+  },
+  grainImage: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: '100%',
+    height: '100%',
+    opacity: 0.82,
   },
 });

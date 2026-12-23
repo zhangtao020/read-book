@@ -120,7 +120,7 @@ export function ReaderPager({
       toValue: 0,
       duration: 180,
       easing: EASE_OUT,
-      useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
+      useNativeDriver: NATIVE,
     }).start(() => {
       dragX.setValue(0);
       turning.current = false;
@@ -144,7 +144,7 @@ export function ReaderPager({
         toValue: dir === 1 ? -W : W,
         duration: 340,
         easing: EASE_OUT,
-        useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
+        useNativeDriver: NATIVE,
       }).start(({ finished }) => {
         if (!finished) {
           turning.current = false;
@@ -224,7 +224,7 @@ export function ReaderPager({
               toValue: dir === 1 ? -W : W,
               duration: turnModeRef.current === 'curl' ? 280 : 220,
               easing: EASE_OUT,
-              useNativeDriver: turnModeRef.current === 'curl' ? false : NATIVE,
+              useNativeDriver: NATIVE,
             }).start(({ finished }) => {
               if (!finished) {
                 turning.current = false;
@@ -346,8 +346,67 @@ export function ReaderPager({
   } else {
     const dir = activePending.dir;
     const mode = turnMode;
-    if (mode === 'curl') {
-      // 仿真翻页：像翻开纸书一样，书页从一侧卷起、折出一条有明暗的弧面，露出下一张纸。
+    if (mode === 'curl' && Platform.OS !== 'web') {
+      /* 原生端仿真翻页：只用 transform + opacity（原生驱动），不再对 width/left 做 JS 驱动的布局动画。
+         旧实现每帧重算折页宽度与大量内嵌文本的布局，在 iOS Fabric 上首次翻页会直接闪退；
+         这里改成绕左侧书脊的 3D 纸页翻转，全程不动布局，稳定且更顺滑。 */
+      const progress = dragX.interpolate({
+        inputRange: [-W, 0, W],
+        outputRange: [1, 0, 1],
+        extrapolate: 'clamp',
+      });
+      const flipOutAngle = progress.interpolate({
+        inputRange: [0, 1],
+        outputRange: ['0deg', '-96deg'],
+      });
+      const flipInAngle = progress.interpolate({
+        inputRange: [0, 1],
+        outputRange: ['-96deg', '0deg'],
+      });
+      const flipInOpacity = progress.interpolate({
+        inputRange: [0, 0.12, 1],
+        outputRange: [0, 1, 1],
+      });
+      const flipOutOpacity = progress.interpolate({
+        inputRange: [0, 0.84, 1],
+        outputRange: [1, 1, 0],
+      });
+      const spineShadow = progress.interpolate({
+        inputRange: [0, 0.5, 1],
+        outputRange: [0, 0.24, 0],
+      });
+      if (dir === 1) {
+        content = (
+          <>
+            {renderLayer(target, pageKey(target), { zIndex: 1 })}
+            {renderLayer(current, pageKey(current), {
+              zIndex: 2,
+              opacity: flipOutOpacity,
+              transformOrigin: 'left center',
+              transform: [{ perspective: 1400 }, { rotateY: flipOutAngle }],
+            })}
+            <Animated.View
+              key="native-curl-spine-shadow"
+              pointerEvents="none"
+              style={[styles.nativeCurlSpineShadow, { height: pageHeight, opacity: spineShadow }]}
+            />
+          </>
+        );
+      } else {
+        content = (
+          <>
+            {renderLayer(current, pageKey(current), { zIndex: 1 })}
+            {renderLayer(target, pageKey(target), {
+              zIndex: 2,
+              opacity: flipInOpacity,
+              transformOrigin: 'left center',
+              transform: [{ perspective: 1400 }, { rotateY: flipInAngle }],
+            })}
+          </>
+        );
+      }
+    } else if (mode === 'curl') {
+      // 仿真翻页（Web）：像翻开纸书一样，书页从一侧卷起、折出一条有明暗的弧面，露出下一张纸。
       // dir=1 向后翻：下一页铺在底下，当前页从右往左被卷走；dir=-1 向前翻：上一页从左往右展开。
       const baseIsTarget = dir === 1;
       const basePage = baseIsTarget ? target : current;
@@ -670,6 +729,14 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 0,
     width: 46,
+  },
+  nativeCurlSpineShadow: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    width: 44,
+    zIndex: 3,
+    backgroundColor: 'rgba(0,0,0,0.22)',
   },
   curlFlat: {
     position: 'absolute',

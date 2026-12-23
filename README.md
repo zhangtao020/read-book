@@ -78,7 +78,7 @@ npm run typecheck      # TypeScript 检查
 触发方式：
 
 - 在 GitHub 仓库 **Actions → iOS IPA (unsigned) → Run workflow**；或
-- 推送 `v*` 标签（如 `git tag v0.9.31 && git push origin v0.9.31`），产物同时挂到 GitHub Release。
+- 推送 `v*` 标签（如 `git tag v0.9.32 && git push origin v0.9.32`），产物同时挂到 GitHub Release。
 
 > 产物为**未签名 IPA**，需使用 Sideloadly、AltStore 等工具配合自己的 Apple ID 重签后才能安装到非越狱设备。免费 Apple ID 签名的应用 7 天有效。服务地址会随 bundle 内联进 IPA，可被反解出来，请勿在 IPA 中放置任何密钥。
 
