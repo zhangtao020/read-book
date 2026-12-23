@@ -553,18 +553,26 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
     setPrefs({ lineSpacing: clampLineSpacing(prefs.lineSpacing + d * LINE_SPACING_STEP) });
   };
 
+  /** 收起字号 / 手机端听书这类非模态浮层（桌面端的听书侧栏不算弹窗，不随其他工具收起） */
+  const dismissTransientPops = () => {
+    setFontOpen(false);
+    if (!desktop) setListenOpen(false);
+  };
+
   const openFontPop = () => {
+    // 打开字号浮层前先收起听书面板，避免两个浮层叠在一起；字号自身保持点击切换
     setTurnOpen(false);
+    if (!desktop) setListenOpen(false);
     setFontOpen((v) => !v);
   };
 
   const openTurnPicker = () => {
-    setFontOpen(false);
+    dismissTransientPops();
     setTurnOpen((v) => !v);
   };
 
   const openThemePicker = () => {
-    setFontOpen(false);
+    dismissTransientPops();
     setTurnOpen(false);
     setThemeOpen(true);
   };
@@ -661,15 +669,24 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
   /** 字号浮层与手机端听书面板是浮在正文上的非模态浮层：点击外部先收起它们；
    *  同时用透明遮罩挡住正文点击，避免关浮层的那一下穿透去翻页或切换工具栏。 */
   const transientPopVisible = fontOpen || (!desktop && listenOpen);
-  const dismissTransientPops = () => {
-    setFontOpen(false);
-    if (!desktop) setListenOpen(false);
-  };
 
   const openRename = () => {
     dismissTransientPops();
     setTocOpen(false);
+    setThemeOpen(false);
     setRenameOpen(true);
+  };
+
+  const openNoteList = () => {
+    dismissTransientPops();
+    setTocOpen(false);
+    setNoteListOpen(true);
+  };
+
+  const openTocSheet = () => {
+    dismissTransientPops();
+    setThemeOpen(false);
+    setTocOpen(true);
   };
 
   const toggleListenPlay = () => {
@@ -1364,7 +1381,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                     <ToolChip compact={listenOpen} icon="headphones" label="听书" active={listenOpen} theme={theme} onPress={toggleListen} />
                     <ToolChip compact={listenOpen} icon="type" label="字号" active={fontOpen} theme={theme} onPress={openFontPop} />
                     <ToolChip compact={listenOpen} icon={themeIcon} label={themeLabel} theme={theme} onPress={openThemePicker} />
-                    <ToolChip compact={listenOpen} icon="note" label="笔记" theme={theme} onPress={() => setNoteListOpen(true)} />
+                    <ToolChip compact={listenOpen} icon="note" label="笔记" theme={theme} onPress={openNoteList} />
                   </View>
                 </View>
               ) : (
@@ -1391,7 +1408,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                   </Pressable>
                   <Pressable
                     style={({ pressed }) => [...circleStyle, pressed && { opacity: 0.7, transform: [{ scale: 0.97 }] }]}
-                    onPress={() => setTocOpen(true)}
+                    onPress={openTocSheet}
                     disabled={!chapters}
                     accessibilityRole="button"
                     accessibilityLabel="目录"
@@ -1571,7 +1588,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
               >
                 <View style={[styles.pop, { backgroundColor: theme.glass, borderColor: theme.rim }]}>
                   <View style={styles.popRow}>
-                    <Text style={[styles.popLab, { color: theme.ink2 }]}>字号</Text>
+                    <Text numberOfLines={1} allowFontScaling={false} style={[styles.popLab, { color: theme.ink2 }]}>字号</Text>
                     <Pressable
                       style={[styles.popStep, { backgroundColor: theme.well }]}
                       onPress={() => stepFont(-1)}
@@ -1594,7 +1611,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                   </View>
                   <View style={[styles.popRule, { backgroundColor: theme.line }]} />
                   <View style={styles.popRow}>
-                    <Text style={[styles.popLab, { color: theme.ink2 }]}>行间距</Text>
+                    <Text numberOfLines={1} allowFontScaling={false} style={[styles.popLab, { color: theme.ink2 }]}>行间距</Text>
                     <Pressable
                       style={[styles.popStep, { backgroundColor: theme.well }]}
                       onPress={() => stepLineSpacing(-1)}
@@ -1650,7 +1667,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
                     icon="note"
                     label="笔记"
                     theme={theme}
-                    onPress={() => setNoteListOpen(true)}
+                    onPress={openNoteList}
                   />
                 </Animated.View>
               </View>
@@ -2063,7 +2080,14 @@ const styles = StyleSheet.create({
   },
   popRow: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   popRule: { height: HAIR, marginVertical: 4 },
-  popLab: { width: 48, fontFamily: fonts.sans, fontSize: 15, lineHeight: 21, fontWeight: '500' },
+  popLab: {
+    width: 56,
+    flexShrink: 0,
+    fontFamily: fonts.sans,
+    fontSize: 15,
+    lineHeight: 21,
+    fontWeight: '500',
+  },
   popStep: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
   popVal: {
     fontFamily: fonts.sans,

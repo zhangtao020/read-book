@@ -48,14 +48,14 @@
         height: 100%;
         flex: 1;
       }
-      /* 全局墨水屏模式：灰阶 + 轻微纸面亮度校正；颗粒纹理由 InkGrain 覆盖层提供 */
+      /* 全局墨水屏模式：天然中性灰纸色由主题色板直接给出，这里只做全局灰阶；颗粒纹理由 InkGrain 覆盖层提供 */
       html.cangjuan-ink {
-        background-color: #E9E8E4 !important;
-        filter: grayscale(1) contrast(1.02) brightness(0.96);
+        background-color: #E9E9E9 !important;
+        filter: grayscale(1);
       }
       html.cangjuan-ink body,
       html.cangjuan-ink #root {
-        background-color: #E9E8E4 !important;
+        background-color: #E9E9E9 !important;
       }
     </style>
   </head>

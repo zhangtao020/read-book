@@ -150,15 +150,15 @@ export const readerThemes: Record<ReaderThemeName, ReaderTheme> = {
   /** 墨水屏：中性灰纸面 + 纯黑墨字，全程无彩色（R=G=B 灰阶），正文改用衬线字体，贴近 Kindle 电纸书 */
   ink: {
     label: '墨水屏',
-    // 全局墨水屏模式还会经过一层轻微灰阶/亮度滤镜，这里保留稍亮的纸面，最终呈现在 #E9E8E4 左右并叠上颗粒
-    bg: '#F4F3EF',
-    ink: '#111110',
-    ink2: '#5C5B58',
-    line: 'rgba(17,17,16,0.18)',
-    well: 'rgba(17,17,16,0.07)',
-    glass: '#FCFBF8',
-    rim: 'rgba(17,17,16,0.13)',
-    tint: '#2B2B29',
+    // 直接使用最终呈现在屏幕上的中性灰值，不依赖 Web 的亮度滤镜；原生端也能得到一致的不偏黄纸面
+    bg: '#E9E9E9',
+    ink: '#111111',
+    ink2: '#5B5B5B',
+    line: 'rgba(17,17,17,0.18)',
+    well: 'rgba(17,17,17,0.07)',
+    glass: '#F5F5F5',
+    rim: 'rgba(17,17,17,0.13)',
+    tint: '#2B2B2B',
     bodyFont: serifBody,
   },
   night: {

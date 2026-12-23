@@ -22,6 +22,7 @@ import { MeScreen } from './src/screens/MeScreen';
 import { ReaderScreen } from './src/screens/ReaderScreen';
 import { AuthScreen } from './src/screens/AuthScreen';
 import { InkGrain } from './src/components/InkGrain';
+import { INK_PAPER, InkModeProvider } from './src/ink';
 import { colors, MAX_WIDTH, readerThemes } from './src/theme';
 import { editorialColors } from './src/editorialTheme';
 import { useShelfVariant } from './src/shelfVariant';
@@ -74,15 +75,17 @@ function Shell() {
       : readerThemes[prefs.theme === 'ink' ? 'paper' : prefs.theme]
     : null;
   const chromeBg = readerTheme
-    ? inkMode
-      ? '#E9E8E4'
-      : readerTheme.bg
+    ? readerTheme.bg
     : inkMode
-      ? '#E9E8E4'
+      ? INK_PAPER
       : editorialShelf
         ? editorialColors.paper
         : colors.canvas;
-  const pageTone = editorialShelf ? { backgroundColor: editorialColors.paper } : null;
+  const pageTone = inkMode
+    ? { backgroundColor: INK_PAPER }
+    : editorialShelf
+      ? { backgroundColor: editorialColors.paper }
+      : null;
   const readerDark = !!readerTheme && isDarkHexColor(readerTheme.bg);
   const sessionSnap = useSyncExternalStore(listenSession.subscribe, listenSession.getSnapshot, listenSession.getSnapshot);
   // 首页书架改由悬浮音频图标承接（点击打开书籍详情），其他页签仍显示底部迷你条；
@@ -140,10 +143,9 @@ function Shell() {
     };
   }, [inkMode, chromeBg]);
 
+  // 墨屏纸色和灰阶由主题色板直接给出，不再叠加 brightness 滤镜（iOS 上 grayscale 滤镜并非所有版本都生效）
   const nativeInkStyle =
-    inkMode && Platform.OS !== 'web'
-      ? ({ filter: [{ grayscale: 1 }, { contrast: 1.02 }, { brightness: 0.96 }] } as any)
-      : null;
+    inkMode && Platform.OS !== 'web' ? ({ filter: [{ grayscale: 1 }] } as any) : null;
 
   // Android 实体返回键：先关阅读器，再回书架
   useEffect(() => {
@@ -178,11 +180,12 @@ function Shell() {
     );
 
   return (
+    <InkModeProvider value={inkMode}>
     <View style={[styles.stage, desktop && styles.stageDesktop, pageTone]}>
       <View style={[styles.app, desktop && styles.appDesktop, nativeInkStyle, pageTone]}>
         <StatusBar style={readerDark ? 'light' : 'dark'} />
         {!authReady ? (
-          <View style={{ flex: 1, backgroundColor: colors.canvas }} />
+          <View style={{ flex: 1, backgroundColor: inkMode ? INK_PAPER : colors.canvas }} />
         ) : !authUser ? (
           <>
             <AuthScreen />
@@ -246,6 +249,7 @@ function Shell() {
         {inkMode ? <InkGrain /> : null}
       </View>
     </View>
+    </InkModeProvider>
   );
 }
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, floatingShadow, fonts, radius } from '../theme';
+import { INK_INK, INK_INK2, INK_PAPER_GLASS, INK_PAPER_LINE, INK_PAPER_WELL, useInkMode } from '../ink';
 import { useStore } from '../store';
 import { NATIVE, SPRING_SOFT } from '../motion';
 import { useShelfVariant } from '../shelfVariant';
@@ -27,6 +28,7 @@ export function TabBar() {
   const insets = useSafeAreaInsets();
   const shelfVariant = useShelfVariant();
   const editorial = shelfVariant === 'editorial';
+  const ink = useInkMode();
   const [barW, setBarW] = useState(0);
   const idx = Math.max(0, TABS.findIndex((t) => t.key === tab));
   const pos = useRef(new Animated.Value(idx)).current;
@@ -74,12 +76,13 @@ export function TabBar() {
 
   return (
     <View pointerEvents="box-none" style={[styles.wrap, { bottom: Math.max(insets.bottom, 8) + 12 }]}>
-      <View style={styles.bar} onLayout={(e) => setBarW(e.nativeEvent.layout.width)}>
+      <View style={[styles.bar, ink && styles.inkBar]} onLayout={(e) => setBarW(e.nativeEvent.layout.width)}>
         {tabW > 0 ? (
           <Animated.View
             pointerEvents="none"
             style={[
               styles.pill,
+              ink && styles.inkPill,
               {
                 width: tabW,
                 transform: [
@@ -111,9 +114,9 @@ export function TabBar() {
               accessibilityLabel={t.label}
             >
               <Animated.View style={{ transform: [{ scale: iconScale }] }}>
-                <Icon name={t.icon} size={24} color={on ? colors.tint : colors.ink} />
+                <Icon name={t.icon} size={24} color={on ? (ink ? INK_INK : colors.tint) : ink ? INK_INK : colors.ink} />
               </Animated.View>
-              <Text style={[styles.label, on && styles.labelOn]}>{t.label}</Text>
+              <Text style={[styles.label, ink && styles.inkLabel, on && styles.labelOn, on && ink && styles.inkLabelOn]}>{t.label}</Text>
             </Pressable>
           );
         })}
@@ -167,6 +170,10 @@ const styles = StyleSheet.create({
     color: colors.ink,
   },
   labelOn: { color: colors.tint },
+  inkBar: { backgroundColor: INK_PAPER_GLASS, borderColor: INK_PAPER_LINE },
+  inkPill: { backgroundColor: INK_PAPER_WELL },
+  inkLabel: { color: INK_INK2 },
+  inkLabelOn: { color: INK_INK },
 
   /* 编辑式纸面版（偶数日 A/B）：书页下缘的平铺导航，不用悬浮白胶囊 */
   flatWrap: {

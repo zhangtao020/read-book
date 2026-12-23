@@ -178,6 +178,14 @@ export function ShelfScreen() {
   const [unlockPwd, setUnlockPwd] = useState('');
   const [unlockErr, setUnlockErr] = useState('');
   const unlockTarget = unlockIntent?.folder ?? null;
+  /** 解锁通过后要打开的文件夹：必须等密码 Sheet 的 Modal 完全退场后再挂载 FolderScreen 的 Modal（iOS 不允许同时叠两个 Modal，否则会卡死在书架） */
+  const pendingFolderOpenRef = useRef<string | null>(null);
+  const pendingOpenTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (pendingOpenTimerRef.current) clearTimeout(pendingOpenTimerRef.current);
+    };
+  }, []);
   /** 退出动画期间 unlockIntent 已清空，用快照保留弹窗文案，避免闪出 undefined / 空值 */
   const [unlockCopy, setUnlockCopy] = useState({ reader: false, folderName: '', bookTitle: '' });
 
@@ -333,7 +341,16 @@ export function ShelfScreen() {
     showToast(locked ? `已创建加锁文件夹「${name}」` : `已创建文件夹「${name}」`);
   };
 
+  const clearPendingFolderOpen = () => {
+    pendingFolderOpenRef.current = null;
+    if (pendingOpenTimerRef.current) {
+      clearTimeout(pendingOpenTimerRef.current);
+      pendingOpenTimerRef.current = null;
+    }
+  };
+
   const openFolder = (folder: Folder) => {
+    clearPendingFolderOpen();
     if (!folder.lock) {
       setActiveFolderId(folder.id);
       return;
@@ -345,9 +362,24 @@ export function ShelfScreen() {
   };
 
   const closeUnlock = () => {
+    clearPendingFolderOpen();
     setUnlockIntent(null);
     setUnlockPwd('');
     setUnlockErr('');
+  };
+
+  const handleUnlockClosed = () => {
+    const id = pendingFolderOpenRef.current;
+    pendingFolderOpenRef.current = null;
+    if (!id) return;
+    // iOS 上等一个很短的间隔，确保上一个 Modal 的 UIKit dismiss 事务真正结束
+    pendingOpenTimerRef.current = setTimeout(
+      () => {
+        pendingOpenTimerRef.current = null;
+        setActiveFolderId(id);
+      },
+      Platform.OS === 'ios' ? 90 : 0
+    );
   };
 
   const submitUnlock = () => {
@@ -361,14 +393,18 @@ export function ShelfScreen() {
       return;
     }
     const intent = unlockIntent;
-    closeUnlock();
+    clearPendingFolderOpen();
+    // 只关密码弹层并清空输入；文件夹详情等 Sheet 完全退场后由 onClosed 回调打开
+    setUnlockIntent(null);
+    setUnlockPwd('');
+    setUnlockErr('');
     if (intent.next.kind === 'reader') {
       const book = getBook(intent.next.bookId);
       if (book) openBook(book.id);
       else showToast('这本书已不在书架');
       return;
     }
-    setActiveFolderId(intent.folder.id);
+    pendingFolderOpenRef.current = intent.folder.id;
   };
 
   /** 首页后台音频快捷入口：听书 Tab 在线小说 → 打开对应有声书章节页；其余 → 进入对应书籍阅读页；
@@ -791,7 +827,7 @@ export function ShelfScreen() {
       </Sheet>
 
       {/* 已加锁文件夹：打开前输入密码 */}
-      <Sheet visible={!!unlockTarget} onClose={closeUnlock}>
+      <Sheet visible={!!unlockTarget} onClose={closeUnlock} onClosed={handleUnlockClosed}>
         <View style={styles.unlockSheet} testID="folder-unlock-sheet">
           <View style={styles.unlockHead}>
             <View style={styles.unlockIcon}>

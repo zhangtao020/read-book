@@ -61,7 +61,7 @@ export type ShelfStyle = 'auto' | 'classic' | 'editorial';
 
 export type ReaderPrefs = {
   fontSize: number;
-  /** 行间距倍数：行高 = 字号 × lineSpacing（1.4–2.8，默认 2.0） */
+  /** 行间距倍数：行高 = 字号 × lineSpacing（1.4–2.8，默认 1.6） */
   lineSpacing: number;
   /** 阅读主题（原纸 / 米黄 / 护眼绿 / 夜间；旧数据 ink 会迁移到 inkMode） */
   theme: ReaderThemeKey;

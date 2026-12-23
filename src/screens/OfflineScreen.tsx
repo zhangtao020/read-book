@@ -9,7 +9,6 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -30,9 +29,11 @@ import { webSavePlatform } from '../books/download';
 import { formatBytes } from '../api/bridge';
 import { Icon } from '../components/Icon';
 import { Cover } from '../components/Cover';
-import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
+import { DUR, EASE_OUT, NATIVE } from '../motion';
 import { useIsDesktop } from '../layout';
 import { useStore } from '../store';
+import { INK_PAPER, useInkMode } from '../ink';
+import { InkGrain } from '../components/InkGrain';
 
 type Props = {
   visible: boolean;
@@ -70,7 +71,7 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
-  const { width: winW } = useWindowDimensions();
+  const ink = useInkMode();
   const {
     offlineBookStates,
     offlineRunning,
@@ -121,7 +122,7 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
     setLocalRows(map);
   }, []);
 
-  // 进入 / 退出动画（与文件夹详情页保持一致的全屏推入 / 桌面淡入）
+  // 进入 / 退出动画：移动端只做整页轻淡入，不再从右侧横向推入（避免 iOS 打开新页面时闪一下）
   useEffect(() => {
     if (visible) {
       autoStartedRef.current = false;
@@ -137,17 +138,15 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
       anim.setValue(0);
       if (desktop) {
         Animated.timing(anim, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
-      } else if (isIOS) {
-        Animated.spring(anim, { toValue: 1, useNativeDriver: NATIVE, ...SPRING_SOFT }).start();
       } else {
-        Animated.timing(anim, { toValue: 1, duration: 300, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+        Animated.timing(anim, { toValue: 1, duration: 180, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
       }
       void refreshLocal();
     } else if (mounted) {
       anim.stopAnimation();
       Animated.timing(anim, {
         toValue: 0,
-        duration: desktop ? DUR.fast : 220,
+        duration: desktop ? DUR.fast : 150,
         easing: EASE_OUT,
         useNativeDriver: NATIVE,
       }).start(({ finished }) => {
@@ -350,7 +349,6 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
 
   if (!mounted) return null;
 
-  const slideX = anim.interpolate({ inputRange: [0, 1], outputRange: [desktop ? 0 : Math.max(winW, 320), 0] });
   const deskOpacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
   const deskScale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1] });
 
@@ -598,12 +596,13 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
 
   return (
     <Modal visible={mounted} animationType="none" onRequestClose={handleRequestClose} statusBarTranslucent>
+      <View style={[styles.root, ink && styles.rootInk]}>
       <Animated.View
         style={[
-          styles.root,
+          styles.page,
           desktop
             ? { opacity: deskOpacity, transform: [{ scale: deskScale }] }
-            : { transform: [{ translateX: slideX }] },
+            : { opacity: anim },
         ]}
       >
         {/* 顶部导航栏 */}
@@ -862,12 +861,16 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
           </View>
         ) : null}
       </Animated.View>
+      {ink ? <InkGrain /> : null}
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
+  rootInk: { backgroundColor: INK_PAPER },
+  page: { flex: 1 },
   pressed: { opacity: 0.68 },
 
   topBar: { paddingHorizontal: 20, paddingBottom: 6 },

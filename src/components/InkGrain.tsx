@@ -2,6 +2,7 @@ import React from 'react';
 import { Image, Platform, StyleSheet, View } from 'react-native';
 
 const GRAIN = require('../../assets/paper-grain.png');
+const GRAIN_NATIVE = require('../../assets/paper-grain-ink.png');
 
 /**
  * 全局墨水屏颗粒层：透明噪点贴图平铺覆盖整个应用，呈现电纸书 / 纸张纤维质感。
@@ -34,7 +35,8 @@ export function InkGrain() {
   }
   return (
     <View pointerEvents="none" style={styles.overlay}>
-      <Image source={GRAIN} style={[StyleSheet.absoluteFill, { opacity: 0.5 }]} resizeMode="repeat" />
+      {/* iOS Retina 屏上原图颗粒太淡，原生端换用加强版中性颗粒贴图（Web 维持原图） */}
+      <Image source={GRAIN_NATIVE} style={[StyleSheet.absoluteFill, { opacity: 0.82 }]} resizeMode="repeat" />
     </View>
   );
 }

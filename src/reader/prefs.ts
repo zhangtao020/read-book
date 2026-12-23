@@ -2,11 +2,11 @@
 export const FONT_SIZE_MIN = 15;
 export const FONT_SIZE_MAX = 24;
 
-/** 行间距：行高 = 字号 × lineSpacing（默认 2.0，对应原先固定的 1.95 观感） */
+/** 行间距：行高 = 字号 × lineSpacing（默认 1.6；旧版 2.0 默认值会在加载时自动迁移） */
 export const LINE_SPACING_MIN = 1.4;
 export const LINE_SPACING_MAX = 2.8;
 export const LINE_SPACING_STEP = 0.1;
-export const LINE_SPACING_DEFAULT = 2.0;
+export const LINE_SPACING_DEFAULT = 1.6;
 
 export function clampLineSpacing(n: number): number {
   const raw = Number.isFinite(n) ? n : LINE_SPACING_DEFAULT;

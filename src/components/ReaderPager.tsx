@@ -85,15 +85,33 @@ export function ReaderPager({
     setPending(next);
   }, []);
 
+  /* 翻页动画结束后：等父级 index 已切到目标页，再清掉双层 pending、复位 dragX、恢复手势。
+     此时渲染树已经是单页目标页，且目标页的 keyed 图层会原样复用，不会重挂载/重排版，避免闪一下。 */
+  useEffect(() => {
+    if (!pending) return;
+    if (index !== pending.index && pages[pending.index]) return;
+    dragX.setValue(0);
+    turning.current = false;
+    gestureDir.current = 0;
+    pendingRef.current = null;
+    setPending(null);
+  }, [index, pages, pending, dragX]);
+
   const finishTurn = useCallback(
     (target: number) => {
-      dragX.setValue(0);
+      if (pendingRef.current) {
+        // 关键：不在这里立刻清 pending / 把 dragX 归零。
+        // 先让父级把 index 切到 target，等 index prop 真正到达后再用单页替换双层（见下方 effect），
+        // 否则在动画结束那一帧旧页会回弹回屏幕中央再被移除，大书重排时就会看到“闪一下”。
+        turning.current = true;
+        onIndexRef.current(target);
+        return;
+      }
       turning.current = false;
       gestureDir.current = 0;
-      setPendingBoth(null);
       onIndexRef.current(target);
     },
-    [dragX, setPendingBoth]
+    []
   );
 
   const cancelTurn = useCallback(() => {
@@ -248,7 +266,7 @@ export function ReaderPager({
   }, []);
 
   const rootRef = useRef<any>(null);
-  const handleTap = (e: GestureResponderEvent) => {
+  const handleTap = useCallback((e: GestureResponderEvent) => {
     // 正在长按 / 拖选正文：不翻页，也不切换工具栏（把操作留给选区和「写笔记」）
     if (getSelectionTextWithin(rootRef.current as unknown as Element | null)) return;
     const ne = e.nativeEvent as { locationX?: number; clientX?: number; pageX?: number };
@@ -260,11 +278,11 @@ export function ReaderPager({
       const cx = Number(ne.clientX ?? ne.pageX);
       if (rect && Number.isFinite(cx)) x = cx - rect.left;
     }
-    const W = Math.max(1, widthRef.current || pageWidth);
+    const W = Math.max(1, widthRef.current);
     if (x < W * 0.28) turnRef.current(-1);
     else if (x > W * 0.72) turnRef.current(1);
     else onTapCenterRef.current();
-  };
+  }, []);
 
   const current = pages[index];
   const target = pending ? pages[pending.index] : null;
@@ -272,11 +290,11 @@ export function ReaderPager({
 
   if (!current) return null;
 
-  const renderPage = (
-    page: ReaderPage,
-    onPress?: (e: GestureResponderEvent) => void,
-    decorative?: boolean
-  ) => (
+  const pageKey = (page: ReaderPage) => `reader-layer-${page.flatIndex}`;
+
+  /* 所有非装饰页共用同一个稳定的 onPress，翻页结束切回单页时 PageContent 的 props 完全不变，
+     React.memo 能直接复用已渲染好的文字层，避免大书翻页结束后重排闪一下。 */
+  const renderPage = (page: ReaderPage, decorative?: boolean) => (
     <PageContent
       page={page}
       chapter={chapters[page.chapterIndex]}
@@ -285,23 +303,48 @@ export function ReaderPager({
       lineHeight={lineHeight}
       bodyFont={bodyFont}
       desktop={desktop}
-      onPress={onPress}
+      onPress={decorative ? undefined : handleTap}
       decorative={decorative}
       highlight={highlight && highlight.chapterIndex === page.chapterIndex ? highlight : null}
     />
   );
 
-  const pageLayerStyle = [styles.layer, { height: pageHeight, backgroundColor: theme.bg }];
+  const frameStyle = { width: W, height: pageHeight };
+  const pageLayerStyle = {
+    position: 'absolute' as const,
+    top: 0,
+    left: 0,
+    width: W,
+    height: pageHeight,
+    backgroundColor: theme.bg,
+    overflow: 'hidden' as const,
+  };
+  const renderLayer = (
+    page: ReaderPage,
+    key: string,
+    extraStyle?: any,
+    overlay?: React.ReactNode,
+    pointerEvents: 'auto' | 'none' = 'none'
+  ) => (
+    <Animated.View key={key} pointerEvents={pointerEvents} style={[pageLayerStyle, extraStyle]}>
+      <View style={frameStyle}>{renderPage(page)}</View>
+      {overlay ?? null}
+    </Animated.View>
+  );
+
+  /* 翻页动画收尾期间 pending 仍保留，但 index 已经由父级切到目标页：直接按单页目标页渲染。
+     外层始终是 Fragment + 以页面 flatIndex 为 key 的图层，React 会复用目标页图层，不会闪回旧页。 */
+  const activePending = pending && target && pending.index !== index ? pending : null;
 
   let content: React.ReactNode;
-  if (!pending || !target) {
+  if (!activePending || !target) {
     content = (
-      <Animated.View style={pageLayerStyle}>
-        {renderPage(current, handleTap)}
-      </Animated.View>
+      <>
+        {renderLayer(current, pageKey(current), undefined, undefined, 'auto')}
+      </>
     );
   } else {
-    const dir = pending.dir;
+    const dir = activePending.dir;
     const mode = turnMode;
     if (mode === 'curl') {
       // 仿真翻页：像翻开纸书一样，书页从一侧卷起、折出一条有明暗的弧面，露出下一张纸。
@@ -332,14 +375,23 @@ export function ReaderPager({
       const flatShadow = interp([0, 0.06, 0.35, 0.8, 1], [0, 0.55, 0.95, 0.85, 0]);
       const revealShadow = interp([0, 0.06, 0.35, 0.8, 1], [0, 0.55, 0.78, 0.55, 0]);
       const castShadow = interp(ps, [0, 0.25, 0.72, 0.95, 0.85, 0.4, 0]);
+      const flatEdge = (
+        <Animated.View pointerEvents="none" style={[styles.curlFlatEdge, { opacity: flatShadow }]}>
+          <LinearGradient
+            colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.24)']}
+            start={{ x: 0, y: 0 }}
+            end={{ x: 1, y: 0 }}
+            style={StyleSheet.absoluteFill}
+          />
+        </Animated.View>
+      );
       content = (
         <>
-          <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>
-            {renderPage(basePage, baseIsTarget ? undefined : handleTap)}
-          </Animated.View>
+          {renderLayer(basePage, pageKey(basePage), { zIndex: 1 })}
 
           {/* 折页投影：落在刚露出的下一页上，贴着折线向另一侧迅速淡出 */}
           <Animated.View
+            key="curl-reveal-shadow"
             pointerEvents="none"
             style={[styles.curlRevealShadow, { left: foldX, height: pageHeight, opacity: revealShadow }]}
           >
@@ -352,28 +404,16 @@ export function ReaderPager({
           </Animated.View>
 
           {/* 未翻走的那半页：按折线裁切，右侧边缘压一道暗影 */}
-          <Animated.View
-            pointerEvents="box-none"
-            style={[
-              styles.curlFlat,
-              { width: foldX, height: pageHeight, backgroundColor: theme.bg, zIndex: 3 },
-            ]}
-          >
-            <View pointerEvents="box-none" style={{ width: W, height: pageHeight }}>
-              {renderPage(flatPage, baseIsTarget ? handleTap : undefined)}
-            </View>
-            <Animated.View pointerEvents="none" style={[styles.curlFlatEdge, { opacity: flatShadow }]}>
-              <LinearGradient
-                colors={['rgba(0,0,0,0)', 'rgba(0,0,0,0.24)']}
-                start={{ x: 0, y: 0 }}
-                end={{ x: 1, y: 0 }}
-                style={StyleSheet.absoluteFill}
-              />
-            </Animated.View>
-          </Animated.View>
+          {renderLayer(
+            flatPage,
+            pageKey(flatPage),
+            [styles.curlFlat, { width: foldX, zIndex: 3 }],
+            flatEdge
+          )}
 
           {/* 卷起纸页投在平摊页上的软影：紧贴弧面外沿，让纸页看起来真的离开纸面 */}
           <Animated.View
+            key="curl-cast-shadow"
             pointerEvents="none"
             style={[styles.curlCastShadow, { left: bandCastLeft, height: pageHeight, opacity: castShadow }]}
           >
@@ -388,6 +428,7 @@ export function ReaderPager({
 
           {/* 卷起来的纸背：横向圆柱高光，靠折线一侧压暗，随跟手距离由右向左扫过 */}
           <Animated.View
+            key="curl-band"
             pointerEvents="none"
             testID="reader-curl-band"
             style={[
@@ -402,12 +443,9 @@ export function ReaderPager({
           >
             <Animated.View
               pointerEvents="none"
-              style={[
-                styles.curlMirror,
-                { left: mirrorLeft, width: W, height: pageHeight, opacity: 0.05 },
-              ]}
+              style={[styles.curlMirror, { left: mirrorLeft, width: W, height: pageHeight, opacity: 0.05 }]}
             >
-              {renderPage(flatPage, undefined, true)}
+              {renderPage(flatPage, true)}
             </Animated.View>
             <LinearGradient
               pointerEvents="none"
@@ -442,12 +480,8 @@ export function ReaderPager({
       });
       content = (
         <>
-          <Animated.View style={[...pageLayerStyle, { opacity: currentOpacity, zIndex: 1 }]}>
-            {renderPage(current, handleTap)}
-          </Animated.View>
-          <Animated.View pointerEvents="none" style={[...pageLayerStyle, { opacity: targetOpacity, zIndex: 2 }]}>
-            {renderPage(target)}
-          </Animated.View>
+          {renderLayer(current, pageKey(current), { opacity: currentOpacity, zIndex: 1 })}
+          {renderLayer(target, pageKey(target), { opacity: targetOpacity, zIndex: 2 })}
         </>
       );
     } else if (mode === 'cover') {
@@ -460,13 +494,8 @@ export function ReaderPager({
         });
         content = (
           <>
-            <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>{renderPage(current, handleTap)}</Animated.View>
-            <Animated.View
-              pointerEvents="none"
-              style={[...pageLayerStyle, { zIndex: 2, transform: [{ translateX: targetX }] }]}
-            >
-              {renderPage(target)}
-            </Animated.View>
+            {renderLayer(current, pageKey(current), { zIndex: 1 })}
+            {renderLayer(target, pageKey(target), { zIndex: 2, transform: [{ translateX: targetX }] })}
           </>
         );
       } else {
@@ -478,13 +507,8 @@ export function ReaderPager({
         });
         content = (
           <>
-            <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>{renderPage(target)}</Animated.View>
-            <Animated.View
-              pointerEvents="none"
-              style={[...pageLayerStyle, { zIndex: 2, transform: [{ translateX: currentX }] }]}
-            >
-              {renderPage(current)}
-            </Animated.View>
+            {renderLayer(target, pageKey(target), { zIndex: 1 })}
+            {renderLayer(current, pageKey(current), { zIndex: 2, transform: [{ translateX: currentX }] })}
           </>
         );
       }
@@ -493,12 +517,8 @@ export function ReaderPager({
       if (dir === 1) {
         content = (
           <>
-            <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>{renderPage(target)}</Animated.View>
-            <Animated.View
-              style={[...pageLayerStyle, { zIndex: 2, transform: [{ translateX: dragX }] }]}
-            >
-              {renderPage(current, handleTap)}
-            </Animated.View>
+            {renderLayer(target, pageKey(target), { zIndex: 1 })}
+            {renderLayer(current, pageKey(current), { zIndex: 2, transform: [{ translateX: dragX }] })}
           </>
         );
       } else {
@@ -509,13 +529,8 @@ export function ReaderPager({
         });
         content = (
           <>
-            <Animated.View style={[...pageLayerStyle, { zIndex: 1 }]}>{renderPage(current, handleTap)}</Animated.View>
-            <Animated.View
-              pointerEvents="none"
-              style={[...pageLayerStyle, { zIndex: 2, transform: [{ translateX: targetX }] }]}
-            >
-              {renderPage(target)}
-            </Animated.View>
+            {renderLayer(current, pageKey(current), { zIndex: 1 })}
+            {renderLayer(target, pageKey(target), { zIndex: 2, transform: [{ translateX: targetX }] })}
           </>
         );
       }
@@ -587,12 +602,14 @@ const PageContent = React.memo(function PageContent({
               testID={decorative ? undefined : 'reader-chapter-title'}
               style={[styles.chTitle, { color: theme.ink, fontFamily: bodyFont }]}
               numberOfLines={1}
+              allowFontScaling={false}
             >
               {chapter.t}
             </Text>
             <Text
               style={[styles.chMeta, { color: theme.ink2, fontFamily: bodyFont }]}
               numberOfLines={1}
+              allowFontScaling={false}
             >
               {chapter.meta}
             </Text>
@@ -602,6 +619,7 @@ const PageContent = React.memo(function PageContent({
           testID={decorative ? undefined : `reader-page-lines-${page.flatIndex}`}
           style={bodyStyle}
           selectable={!decorative}
+          allowFontScaling={false}
         >
           {page.lines.map((line, i) => {
             const seg = splitLineHighlight(line, page.metas?.[i], highlight);

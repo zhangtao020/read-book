@@ -33,7 +33,7 @@ export type PaginateOptions = {
   height: number;
   fontSize: number;
   fontFamily: string;
-  /** 行间距倍数（行高 = 字号 × lineSpacing），缺省 2.0 */
+  /** 行间距倍数（行高 = 字号 × lineSpacing），缺省 1.6 */
   lineSpacing?: number;
 };
 
@@ -57,7 +57,10 @@ export type ScrollLayoutOptions = {
 };
 
 const HEAD_HEIGHT = 84;
-const CJK_RE = /[\u2E80-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/;
+const CJK_RE = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/;
+/** 中文书里常见的全角标点（引号、破折号、省略号），在 iOS 中文字体里同样占满一格 */
+const WIDE_PUNCT_RE = /[\u2014\u2015\u2018\u2019\u201c\u201d\u2026]/;
+const ZERO_WIDTH_RE = /[\u0300-\u036f\u200b-\u200f\u202a-\u202e\u2060\ufeff]/;
 
 /** 行高：字号 × 行间距倍数（最小 20） */
 export function lineHeightFor(fontSize: number, lineSpacing?: number): number {
@@ -69,14 +72,34 @@ function isWideChar(ch: string): boolean {
   return CJK_RE.test(ch);
 }
 
-/** 非 Web 的保守宽度估算（与 Web 的 canvas 测量保持接近） */
+/**
+ * 非 Web 的保守宽度估算（与 Web 的 canvas 测量保持接近）。
+ * iOS / Android 没有 canvas 同步测量，估宽必须“宁宽勿窄”：一旦估算比实际字形窄，
+ * 预折好的行会在原生 Text 里二次折行，分页页底被裁、滚动模式章节高度算短就会和下一章文字重叠。
+ */
 function fallbackCharWidth(ch: string, fontSize: number): number {
+  const code = ch.charCodeAt(0);
   if (ch === '\t') return fontSize * 2;
-  if (ch === ' ') return fontSize * 0.3;
-  if (isWideChar(ch)) return fontSize;
-  if (/[ilI.,'`!:;|]/.test(ch)) return fontSize * 0.3;
-  if (/[mwMW@#%&]/.test(ch)) return fontSize * 0.82;
-  return fontSize * 0.56;
+  if (ch === ' ') return fontSize * 0.33;
+  if (code >= 0xd800 && code <= 0xdfff) {
+    // 代理区：单个码元按 0.66em 估，完整 emoji 两个码元约 1.32em
+    return ch.length >= 2 ? fontSize * 1.32 : fontSize * 0.66;
+  }
+  if (ZERO_WIDTH_RE.test(ch)) return 0;
+  if (isWideChar(ch) || WIDE_PUNCT_RE.test(ch)) return fontSize;
+  if (/[ilI.,'`!:;|]/.test(ch)) return fontSize * 0.34;
+  if (/[mwMW@#%&]/.test(ch)) return fontSize * 0.9;
+  if (/[A-Z]/.test(ch)) return fontSize * 0.68;
+  if (/[a-z]/.test(ch)) return fontSize * 0.54;
+  if (/[0-9]/.test(ch)) return fontSize * 0.58;
+  if (/[()[\]{}/\\\-+=<>?~"^*_]/.test(ch)) return fontSize * 0.42;
+  return fontSize * 0.62;
+}
+
+/** 原生端折行时额外留一点安全余量，抵消字体度量/字距误差，防止原生 Text 二次换行 */
+function wrapWidthFor(safeWidth: number, fontSize: number): number {
+  if (Platform.OS === 'web') return safeWidth;
+  return Math.max(80, safeWidth - Math.max(6, fontSize * 0.5));
 }
 
 type Measurer = (text: string) => number;
@@ -196,6 +219,7 @@ export function paginateBook(chapters: Chapter[], opts: PaginateOptions): PagedB
   const fontSize = opts.fontSize;
   const lineHeight = lineHeightFor(fontSize, opts.lineSpacing);
   const safeWidth = Math.max(80, width - 4);
+  const wrapWidth = wrapWidthFor(safeWidth, fontSize);
   const charWidth = createCharWidth(fontSize, opts.fontFamily);
 
   const firstCap = Math.max(1, Math.floor((height - HEAD_HEIGHT) / lineHeight));
@@ -210,7 +234,7 @@ export function paginateBook(chapters: Chapter[], opts: PaginateOptions): PagedB
     const metas: LineMeta[] = [];
     const paras = normalizedParas(chapter);
     paras.forEach((para, pIdx) => {
-      wrapParagraph(pIdx, para, safeWidth, charWidth, fontSize, lines, metas);
+      wrapParagraph(pIdx, para, wrapWidth, charWidth, fontSize, lines, metas);
     });
     if (!lines.length) {
       lines.push('');
@@ -352,12 +376,13 @@ export function layoutScrollBook(chapters: Chapter[], opts: ScrollLayoutOptions)
   const fontSize = opts.fontSize;
   const lineHeight = lineHeightFor(fontSize, opts.lineSpacing);
   const safeWidth = Math.max(80, width - 4);
+  const wrapWidth = wrapWidthFor(safeWidth, fontSize);
   const charWidth = createCharWidth(fontSize, opts.fontFamily);
   const list: ScrollChapterLayout[] = chapters.map((chapter, chapterIndex) => {
     const lines: string[] = [];
     const metas: LineMeta[] = [];
     normalizedParas(chapter).forEach((para, pIdx) => {
-      wrapParagraph(pIdx, para, safeWidth, charWidth, fontSize, lines, metas);
+      wrapParagraph(pIdx, para, wrapWidth, charWidth, fontSize, lines, metas);
     });
     if (!lines.length) {
       lines.push('');

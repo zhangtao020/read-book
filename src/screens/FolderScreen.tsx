@@ -10,7 +10,6 @@ import {
   StyleSheet,
   Text,
   TextInput,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -20,9 +19,11 @@ import { folderPasswordValid } from '../folderLock';
 import { cleanUserBookTitle } from '../books/title';
 import { Icon } from '../components/Icon';
 import { Cover } from '../components/Cover';
-import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
+import { DUR, EASE_OUT, NATIVE } from '../motion';
 import { useIsDesktop } from '../layout';
 import { useStore } from '../store';
+import { INK_PAPER, useInkMode } from '../ink';
+import { InkGrain } from '../components/InkGrain';
 
 type Props = {
   visible: boolean;
@@ -44,7 +45,7 @@ type Mode = 'list' | 'add' | 'lock';
 
 /**
  * 文件夹详情：独立的全屏页面（不再是底部弹层）。
- * - 进入/退出动画区分平台：iOS 弹簧推入、Android EASE_OUT 时间曲线、桌面/Web 淡入缩放。
+ * - 进入/退出动画区分平台：移动端整页轻淡入（去掉了 iOS 弹簧横向推入，消除打开时从右侧闪入的割裂感），桌面/Web 淡入缩放。
  * - 列表 / 添加书籍 / 密码加锁 三个子视图共用同一页头，返回键逐级回退。
  * - 加锁子视图的密码输入框做了键盘避让：键盘升起时页面底部留出键盘高度并把表单滚到底。
  */
@@ -66,7 +67,7 @@ export function FolderScreen({
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
-  const { width: winW } = useWindowDimensions();
+  const ink = useInkMode();
   const { renameBook, showToast } = useStore();
 
   const [mounted, setMounted] = useState(visible);
@@ -156,16 +157,14 @@ export function FolderScreen({
       anim.setValue(0);
       if (desktop) {
         Animated.timing(anim, { toValue: 1, duration: DUR.base, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
-      } else if (isIOS) {
-        Animated.spring(anim, { toValue: 1, useNativeDriver: NATIVE, ...SPRING_SOFT }).start();
       } else {
-        Animated.timing(anim, { toValue: 1, duration: 300, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
+        Animated.timing(anim, { toValue: 1, duration: 180, easing: EASE_OUT, useNativeDriver: NATIVE }).start();
       }
     } else if (mounted) {
       anim.stopAnimation();
       Animated.timing(anim, {
         toValue: 0,
-        duration: desktop ? DUR.fast : 220,
+        duration: desktop ? DUR.fast : 150,
         easing: EASE_OUT,
         useNativeDriver: NATIVE,
       }).start(({ finished }) => {
@@ -282,7 +281,6 @@ export function FolderScreen({
   const headerTitle = mode === 'add' ? '添加书籍' : mode === 'lock' ? (data.lock ? '修改密码' : '文件夹加锁') : data.name;
   const headerEyebrow = mode === 'add' ? '选择书籍' : mode === 'lock' ? '访问保护' : '文件夹';
 
-  const slideX = anim.interpolate({ inputRange: [0, 1], outputRange: [desktop ? 0 : Math.max(winW, 320), 0] });
   const deskOpacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
   const deskScale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1] });
 
@@ -291,12 +289,13 @@ export function FolderScreen({
 
   return (
     <Modal visible={mounted} animationType="none" onRequestClose={handleRequestClose} statusBarTranslucent>
+      <View style={[styles.root, ink && styles.rootInk]}>
       <Animated.View
         style={[
-          styles.root,
+          styles.page,
           desktop
             ? { opacity: deskOpacity, transform: [{ scale: deskScale }] }
-            : { transform: [{ translateX: slideX }] },
+            : { opacity: anim },
         ]}
       >
         {/* 顶部导航栏 */}
@@ -789,12 +788,16 @@ export function FolderScreen({
           </View>
         ) : null}
       </Animated.View>
+      {ink ? <InkGrain /> : null}
+      </View>
     </Modal>
   );
 }
 
 const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
+  rootInk: { backgroundColor: INK_PAPER },
+  page: { flex: 1 },
   pressed: { opacity: 0.72 },
   disabled: { opacity: 0.4 },
 

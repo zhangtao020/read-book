@@ -84,7 +84,7 @@ export function DesktopSidebar() {
             {bridge.ok ? `书源已连接${bridge.version ? ` · ${bridge.version}` : ''}` : bridge.checking ? '正在连接书源…' : '书源未连接'}
           </Text>
         </View>
-        <Text style={styles.ver}>藏卷 v0.9.30 · Windows</Text>
+        <Text style={styles.ver}>藏卷 v0.9.31 · Windows</Text>
       </View>
     </View>
   );

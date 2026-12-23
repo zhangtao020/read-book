@@ -3,6 +3,7 @@ import { Platform, StyleSheet, Text, View, type StyleProp, type ViewStyle } from
 import { LinearGradient } from 'expo-linear-gradient';
 import Svg, { Line, Path, Rect } from 'react-native-svg';
 import type { Book } from '../types';
+import { toInkGray, useInkMode } from '../ink';
 
 type Size = 'xs' | 'sm' | 'md' | 'lg';
 
@@ -180,10 +181,14 @@ export function Cover({
   radius?: number;
 }) {
   const [measured, setMeasured] = useState(0);
+  const ink = useInkMode();
   const W = width ?? (measured || FALLBACK_W[size]);
   const H = W * COVER_RATIO;
   const seed = hash32(`${book.id ?? ''}|${book.title ?? ''}|${book.author ?? ''}`);
-  const palette = PALETTES[seed % PALETTES.length];
+  const basePalette = PALETTES[seed % PALETTES.length];
+  const palette = ink
+    ? { bg: toInkGray(basePalette.bg), fg: toInkGray(basePalette.fg), accent: toInkGray(basePalette.accent) }
+    : basePalette;
   const variant = (seed >>> 8) % 6;
   const artSeed = (seed >>> 16) % 997;
   const parts = parseTitle(book.title || '未命名');

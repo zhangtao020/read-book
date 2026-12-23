@@ -474,7 +474,7 @@ export function MeScreen() {
     <>
       <SectionLabel desk={desktop} label="关于" />
       <GlassPanel r={radius.panel} style={[styles.panel, desktop && styles.panelDesk]}>
-        <Row icon="pages" title="版本" value="0.9.30" />
+        <Row icon="pages" title="版本" value="0.9.31" />
         <Row icon="sync" title="同步" value={bridge.ok ? '云端自动同步' : '连接后自动同步'} />
         <Row icon="plug" title="书源" value="zlib 内置" last />
       </GlassPanel>

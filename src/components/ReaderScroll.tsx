@@ -126,21 +126,56 @@ export function ReaderScroll({
   const onLineRef = useRef(onLineChange);
   onLineRef.current = onLineChange;
   const lastLineRef = useRef({ chapterIndex: -1, lineIndex: -1 });
+  /* 原生端（尤其 iOS）Text 的实测高度偶尔会和折行估算差几个像素：
+     一旦某章渲染高度变高，后面所有章节都必须跟着往下挪，否则绝对定位的下一章会和上一章文字重叠。 */
+  const extraRef = useRef<{ layout: ScrollLayout; extra: Map<number, number> }>({ layout, extra: new Map() });
+  if (extraRef.current.layout !== layout) {
+    extraRef.current = { layout, extra: new Map() };
+  }
+  const [metricsRev, setMetricsRev] = useState(0);
+  const layoutFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => {
+    return () => {
+      if (layoutFlushTimerRef.current) clearTimeout(layoutFlushTimerRef.current);
+    };
+  }, []);
+
+  const handleChapterLayout = useCallback(
+    (ci: number, e: LayoutChangeEvent) => {
+      const h = e.nativeEvent.layout.height;
+      const store = extraRef.current;
+      if (store.layout !== layout) return;
+      const lines = layout.chapters[ci]?.lines.length ?? 0;
+      const baseH = SCROLL_HEAD_H + lines * layout.lineHeight;
+      const delta = h - baseH;
+      const prev = store.extra.get(ci) ?? 0;
+      if (Math.abs(delta - prev) < 1) return;
+      store.extra.set(ci, delta);
+      if (layoutFlushTimerRef.current) return;
+      layoutFlushTimerRef.current = setTimeout(() => {
+        layoutFlushTimerRef.current = null;
+        setMetricsRev((v) => v + 1);
+      }, 0);
+    },
+    [layout]
+  );
 
   const { tops, heights, totalH } = useMemo(() => {
     const t: number[] = [];
     const h: number[] = [];
+    const extra = extraRef.current.layout === layout ? extraRef.current.extra : null;
     let y = SCROLL_TOP_PAD;
     for (let i = 0; i < layout.chapters.length; i++) {
       t[i] = y;
-      const height = SCROLL_HEAD_H + layout.chapters[i].lines.length * layout.lineHeight;
+      const baseH = SCROLL_HEAD_H + layout.chapters[i].lines.length * layout.lineHeight;
+      const height = Math.max(16, baseH + (extra?.get(i) ?? 0));
       h[i] = height;
       y += height + SCROLL_CHAPTER_GAP;
     }
     const last = Math.max(0, layout.chapters.length - 1);
     const total = layout.chapters.length ? t[last] + h[last] : 0;
     return { tops: t, heights: h, totalH: total };
-  }, [layout]);
+  }, [layout, metricsRev]);
 
   const metricsRef = useRef<Metrics>({
     n: layout.chapters.length,
@@ -396,6 +431,7 @@ export function ReaderScroll({
               <Pressable
                 testID={`reader-scroll-chapter-${ci}`}
                 onPress={handleTapCenter}
+                onLayout={(e) => handleChapterLayout(ci, e)}
                 style={[styles.chapter, { width: contentWidth }]}
                 accessibilityRole="button"
                 accessibilityLabel="阅读正文"
@@ -404,13 +440,23 @@ export function ReaderScroll({
                   testID="reader-chapter-title"
                   style={[styles.chTitle, { color: theme.ink, fontFamily: bodyFont }]}
                   numberOfLines={1}
+                  allowFontScaling={false}
                 >
                   {c.t}
                 </Text>
-                <Text style={[styles.chMeta, { color: theme.ink2, fontFamily: bodyFont }]} numberOfLines={1}>
+                <Text
+                  style={[styles.chMeta, { color: theme.ink2, fontFamily: bodyFont }]}
+                  numberOfLines={1}
+                  allowFontScaling={false}
+                >
                   {c.meta}
                 </Text>
-                <Text testID={`reader-scroll-lines-${ci}`} style={bodyStyle as never} selectable>
+                <Text
+                  testID={`reader-scroll-lines-${ci}`}
+                  style={bodyStyle as never}
+                  selectable
+                  allowFontScaling={false}
+                >
                   {ch.lines.map((line, i) => {
                     const seg = splitLineHighlight(line, ch.metas[i], hl);
                     const meta = ch.metas[i];

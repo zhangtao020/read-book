@@ -50,7 +50,11 @@ type SettingsPersisted = {
   prefs: ReaderPrefs;
   base: string;
   legacyMigrated?: boolean;
+  /** 阅读偏好迁移版本：2 = 行间距默认值由 2.0 调到 1.6 */
+  prefsRev?: number;
 };
+
+const PREFS_REV = 2;
 
 type DataPersisted = {
   shelf: Book[];
@@ -639,7 +643,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         const legacy = parseJson<Partial<Persisted>>(legacyRaw);
         if (settings?.legacyMigrated) legacyClaimedRef.current = true;
         const prefsSrc = settings?.prefs || legacy?.prefs;
-        if (prefsSrc) setPrefsState(normalizePrefs(prefsSrc));
+        if (prefsSrc) {
+          // 旧版本会把默认行间距 2.0 一并持久化；升级后把未改过的旧默认值迁移到 1.6，避免老用户看不到新默认值
+          const needSpacingMigration =
+            (settings?.prefsRev ?? 0) < PREFS_REV && Number(prefsSrc.lineSpacing) === 2;
+          setPrefsState(
+            normalizePrefs(needSpacingMigration ? { ...prefsSrc, lineSpacing: LINE_SPACING_DEFAULT } : prefsSrc)
+          );
+        }
         const persistedBase =
           typeof settings?.base === 'string' && settings.base.trim()
             ? settings.base.trim()
@@ -678,7 +689,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (!hydrated) return;
     const t = setTimeout(() => {
-      const data: SettingsPersisted = { prefs, base: bridge.base, legacyMigrated: legacyClaimedRef.current };
+      const data: SettingsPersisted = {
+        prefs,
+        base: bridge.base,
+        legacyMigrated: legacyClaimedRef.current,
+        prefsRev: PREFS_REV,
+      };
       AsyncStorage.setItem(SETTINGS_KEY, JSON.stringify(data)).catch(() => {});
     }, 300);
     return () => clearTimeout(t);

@@ -4,10 +4,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { colors, MAX_WIDTH, radius } from '../theme';
 import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
 import { useIsDesktop } from '../layout';
+import { INK_INK3, INK_PAPER_GLASS, INK_PAPER_LINE, useInkMode } from '../ink';
+import { InkGrain } from './InkGrain';
 
 type Props = {
   visible: boolean;
   onClose: () => void;
+  /** 退场动画结束且 Modal 已卸载后触发（用于等前一个 Modal 完全收起再打开下一个，避免 iOS 叠层卡死） */
+  onClosed?: () => void;
   children: React.ReactNode;
 };
 
@@ -18,9 +22,10 @@ type Props = {
  * - 软键盘弹出时整体上移，并压缩面板最大高度，避免输入框被键盘遮挡。
  * - 底部内容留出安全区距离，避免最后一行与手势条 / 底部页签重叠。
  */
-export function Sheet({ visible, onClose, children }: Props) {
+export function Sheet({ visible, onClose, onClosed, children }: Props) {
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
+  const ink = useInkMode();
   const isIOS = Platform.OS === 'ios';
   const [mounted, setMounted] = useState(visible);
   const [kb, setKb] = useState(0);
@@ -28,6 +33,8 @@ export function Sheet({ visible, onClose, children }: Props) {
   const panel = useRef(new Animated.Value(0)).current;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
+  const onClosedRef = useRef(onClosed);
+  onClosedRef.current = onClosed;
 
   // 软键盘高度（原生端）
   useEffect(() => {
@@ -68,6 +75,7 @@ export function Sheet({ visible, onClose, children }: Props) {
           if (finished) {
             setMounted(false);
             setKb(0);
+            onClosedRef.current?.();
           }
         },
       );
@@ -107,12 +115,13 @@ export function Sheet({ visible, onClose, children }: Props) {
         <Animated.View
           style={[
             styles.sheet,
+            ink && styles.sheetInk,
             desktop && styles.sheetDesk,
             !desktop && kbOn ? styles.sheetKb : null,
             { opacity: backdrop, transform: [{ translateY }] },
           ]}
         >
-          {desktop ? null : <View style={styles.grab} />}
+          {desktop ? null : <View style={[styles.grab, ink && styles.grabInk]} />}
           <ScrollView
             bounces={false}
             showsVerticalScrollIndicator={false}
@@ -123,6 +132,7 @@ export function Sheet({ visible, onClose, children }: Props) {
             {children}
           </ScrollView>
         </Animated.View>
+        {ink ? <InkGrain /> : null}
       </View>
     </Modal>
   );
@@ -165,6 +175,8 @@ const styles = StyleSheet.create({
         }),
   },
   sheetKb: { maxHeight: '78%' },
+  sheetInk: { backgroundColor: INK_PAPER_GLASS, borderColor: INK_PAPER_LINE },
+  grabInk: { backgroundColor: INK_INK3 },
   rootDesk: { justifyContent: 'center' },
   sheetDesk: {
     maxWidth: 600,
