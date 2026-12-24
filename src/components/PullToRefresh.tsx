@@ -8,7 +8,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts } from '../theme';
+import { fonts, type Palette } from '../theme';
+import { usePalette } from '../display';
 
 const THRESHOLD = 58;
 const MAX_PULL = 104;
@@ -29,6 +30,7 @@ export function PullToRefresh({
   onRefresh: () => Promise<void> | void;
   children: React.ReactNode;
 }) {
+  const { colors, styles } = useThemed();
   const insets = useSafeAreaInsets();
   const hostRef = useRef<unknown>(null);
   const pull = useRef(new Animated.Value(0)).current;
@@ -297,7 +299,14 @@ export function PullToRefresh({
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   host: { flex: 1, overflow: 'hidden' },
   content: { flex: 1 },
   indicatorWrap: {
@@ -314,7 +323,7 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 6,
-    backgroundColor: 'rgba(252,251,247,0.95)',
+    backgroundColor: colors.glass,
     borderWidth: 0.75,
     borderColor: colors.hairline,
     shadowColor: '#1A1916',

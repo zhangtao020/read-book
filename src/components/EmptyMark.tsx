@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, StyleSheet, View } from 'react-native';
-import { colors, radius } from '../theme';
+import { radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { EASE_INOUT, NATIVE } from '../motion';
 
 /**
@@ -8,6 +9,7 @@ import { EASE_INOUT, NATIVE } from '../motion';
  * Web 端会优先加载同目录的 EmptyMark.web.tsx（lottie-web 矢量渲染）。
  */
 export function EmptyMark({ size = 104 }: { size?: number }) {
+  const { colors, styles } = useThemed();
   const ring = useRef(new Animated.Value(0)).current;
   const breathe = useRef(new Animated.Value(0)).current;
 
@@ -54,7 +56,14 @@ export function EmptyMark({ size = 104 }: { size?: number }) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { alignItems: 'center', justifyContent: 'center' },
   dot: { width: 10, height: 10, borderRadius: radius.pill, backgroundColor: colors.tint },
 });

@@ -27,9 +27,9 @@ import { onlineAudioSession } from '../audio/onlineSession';
 import { listenSession } from '../audio/listenSession';
 import { loadHideTitles, parseSessionBookId } from '../audio/listenLibrary';
 import { EmptyShelfArt } from '../components/EmptyShelfArt';
-import { MAX_WIDTH, colors, fonts, radius, shelfSpace, tabular } from '../theme';
-import { editorialColors } from '../editorialTheme';
-import { useIsDesktop, SIDEBAR_W } from '../layout';
+import { MAX_WIDTH, fonts, radius, shelfSpace, tabular, type Palette } from '../theme';
+import { useEditorial, usePalette } from '../display';
+import { useIsDesktop, SIDEBAR_W, DESK_MAX_W, DESK_PAD_X } from '../layout';
 import { Rise, usePressScale } from '../motion';
 import { useShiftyNumber } from '../anim/useShiftyNumber';
 import { useStore } from '../store';
@@ -40,6 +40,12 @@ import { folderPasswordValid, verifyFolderPassword } from '../folderLock';
 import type { Book, Folder } from '../types';
 
 /** 书架封角下载图标的墨色：半透明奶油白，压在淡墨遮罩上，任何封面底色都能隐约看见又不刺眼 */
+/** 连续阅读卡书名最多 11 个字，超出以省略号收尾，保持单行节奏 */
+function clipTitle(title: string): string {
+  const chars = Array.from(title);
+  return chars.length > 11 ? chars.slice(0, 11).join('') + '…' : title;
+}
+
 const DL_ICON = 'rgba(255,251,240,0.92)';
 
 /**
@@ -48,6 +54,8 @@ const DL_ICON = 'rgba(255,251,240,0.92)';
  * - 桌面（Windows，≥960）：左侧导航由 Shell 提供，本页居中（最大 1120）
  */
 export function ShelfScreen() {
+  const { colors, styles } = useThemed();
+  const ed = useEditorial();
   const {
     shelf,
     folders,
@@ -72,12 +80,12 @@ export function ShelfScreen() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const desktop = useIsDesktop();
-  const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, 1120) : Math.min(width, MAX_WIDTH);
+  const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, DESK_MAX_W) : Math.min(width, MAX_WIDTH);
   /** 书架首页 A/B：偶数日新版（编辑式纸面），奇数日经典版 */
   const shelfVariant = useShelfVariant();
   const editorial = shelfVariant === 'editorial';
 
-  /** 仅出现在已加锁文件夹里的书不参与「继续阅读」，避免绕过文件夹密码直接打开 */
+  /** 仅出现在已加锁文件夹里的书：首页音频入口点开前仍需验证密码，不直接绕过锁 */
   const unlockedBookIds = new Set(folders.filter((f) => !f.lock).flatMap((f) => f.bookIds));
   const lockedBookIds = new Set(
     folders
@@ -85,10 +93,13 @@ export function ShelfScreen() {
       .flatMap((f) => f.bookIds)
       .filter((id) => !unlockedBookIds.has(id))
   );
-  const openShelf = shelf.filter((b) => !lockedBookIds.has(b.id));
-  const reading = openShelf.filter((b) => (b.progress ?? 0) > 0 && (b.progress ?? 0) < 100);
+  /** 已经收进任意文件夹的书籍 id：书架上只展示未归档的书，文件夹内的书在文件夹详情里看 */
+  const filedIds = new Set(folders.flatMap((f) => f.bookIds));
+  const looseBooks = shelf.filter((b) => !filedIds.has(b.id));
+  /** 继续阅读只从「未归档」里挑，避免文件夹里的书同时出现在书架顶部（也避免绕过加锁文件夹） */
+  const reading = looseBooks.filter((b) => (b.progress ?? 0) > 0 && (b.progress ?? 0) < 100);
   const done = shelf.filter((b) => (b.progress ?? 0) >= 100).length;
-  const current: Book | undefined = reading[0] || openShelf[0];
+  const current: Book | undefined = reading[0] || looseBooks[0];
   const pct = current ? Math.max(0, Math.min(100, current.progress ?? 0)) : 0;
   const started = pct > 0;
 
@@ -142,23 +153,20 @@ export function ShelfScreen() {
     }
   };
 
-  // 手机三列；桌面按内容宽度取 4 / 5 列
-  const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 3;
-  const pagePad = desktop ? 40 : 16;
+  // 手机三列；桌面按内容宽度取 6 / 7 列（封面约 140pt，宽屏下密度接近真实书架）
+  const cols = desktop ? (layoutWidth >= 1120 ? 7 : 6) : 3;
+  const pagePad = desktop ? DESK_PAD_X : 16;
   const panelPad = desktop ? 24 : 16;
   const gap = desktop ? 16 : 12;
   const colW = desktop
     ? Math.floor((layoutWidth - pagePad * 2 - panelPad * 2 - gap * (cols - 1)) / cols) - 2
     : Math.floor((layoutWidth - 32 - 32 - gap * 2) / 3) - 2;
 
-  /* 进度条数字滚动：Shifty 可中断补间，百分比文字、填充带与书签点共用同一条补间 */
-  const markerPos = useRef(new Animated.Value(0)).current;
+  /* 进度数字滚动：Shifty 可中断补间，百分比数字从 0 滚到当前进度 */
   const shownPct = useShiftyNumber(pct, {
     duration: 720,
     from: 0,
-    onFrame: (v) => markerPos.setValue(v),
   });
-  const [trackW, setTrackW] = useState(0);
   const contPress = usePressScale(0.985);
 
   /* 文件夹弹层与新建弹窗 */
@@ -254,32 +262,20 @@ export function ShelfScreen() {
   const bgAudioEntryVisible = !!bgAudio && (bgAudio.kind === 'online-novel' || !!bgBook);
   const bgAudioStatus = bgAudio?.loading ? '准备中' : bgAudio?.paused ? '已暂停' : bgAudio?.kind === 'read-aloud' ? '正在朗读' : '正在播放';
   let bgAudioTitle = '';
-  let bgAudioSubtitle = '';
   if (bgAudio && bgAudioEntryVisible) {
     if (bgAudio.kind === 'online-novel') {
       bgAudioTitle = hideListenTitles ? '在线听书' : bgAudio.title || '在线听书';
-      bgAudioSubtitle = `${bgAudioStatus} · 第 ${bgAudio.index + 1}/${bgAudio.total} 集`;
     } else if (bgBook) {
       bgAudioTitle = bgBookLocked ? `${bgAudioStatus} · 已加锁` : bgBook.title;
-      if (bgAudio.kind === 'online-reader') {
-        bgAudioSubtitle = bgBookLocked
-          ? '点击输入密码继续收听'
-          : `${bgAudioStatus} · 在线听书 · 第 ${bgAudio.index + 1}/${bgAudio.total} 集`;
-      } else {
-        bgAudioSubtitle = bgBookLocked
-          ? '点击输入密码继续朗读'
-          : `${bgAudioStatus} · ${bgAudio.chapterTitle || '点击返回阅读'}`;
-      }
     }
   }
   const activeFolder = folders.find((f) => f.id === activeFolderId) || null;
   const unlockForReader = unlockCopy.reader;
-  /** 已经收进任意文件夹的书籍 id：书架下方「全部书籍」只展示未归档的 */
-  const filedIds = new Set(folders.flatMap((f) => f.bookIds));
-  const looseBooks = shelf.filter((b) => !filedIds.has(b.id));
 
   /** Web 全屏状态：全屏后隐藏顶部全屏按钮，避免无效点击 */
   const [fullscreen, setFullscreen] = useState(() => isFullscreen() || isStandalone());
+  /** 阅读卡右侧文字块实测高度：封面按 3:4.3 反推宽度，与文字区上下齐平 */
+  const [heroTextH, setHeroTextH] = useState(0);
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof document === 'undefined') return;
     const sync = () => setFullscreen(isFullscreen() || isStandalone());
@@ -434,9 +430,13 @@ export function ShelfScreen() {
     openBook(bgBook.id);
   };
 
+  const heroCoverW = heroTextH > 0 ? Math.round(heroTextH * (3 / 4.3)) : desktop ? 120 : 92;
+  const inProgress = shelf.filter((b) => (b.progress ?? 0) > 0 && (b.progress ?? 0) < 100).length;
+
   const heroBlock = current ? (
     <Rise delay={60} style={[styles.hero, desktop && styles.heroDesk]}>
-      <Animated.View style={{ transform: [{ scale: contPress.scale }] }}>
+      <View style={desktop ? styles.heroWithSide : undefined}>
+      <Animated.View style={[{ transform: [{ scale: contPress.scale }] }, desktop && { flex: 1, minWidth: 0 }]}>
         <Pressable
           onPress={() => openBook(current.id)}
           onPressIn={contPress.onPressIn}
@@ -446,45 +446,31 @@ export function ShelfScreen() {
         >
           <GlassPanel r={radius.panel} style={[styles.heroCard, desktop && styles.heroCardDesk]}>
             <View style={styles.heroRow}>
-              <View style={{ width: desktop ? 108 : 76 }}>
-                <Cover book={current} size="md" width={desktop ? 108 : 76} />
+              <View style={{ width: heroCoverW }}>
+                <Cover book={current} size="md" width={heroCoverW} />
               </View>
-              <View style={{ flex: 1, minWidth: 0 }}>
+              <View
+                style={[styles.heroText, desktop && styles.heroTextDesk]}
+                onLayout={(e) => {
+                  const h = Math.round(e.nativeEvent.layout.height);
+                  if (h > 0 && Math.abs(h - heroTextH) > 0.5) setHeroTextH(h);
+                }}
+              >
                 <Text style={styles.eyebrow}>{started ? '继续阅读' : '从这本开始'}</Text>
-                <Text style={[styles.heroTitle, desktop && styles.heroTitleDesk]} numberOfLines={2}>
-                  {current.title}
+                <Text style={[styles.heroTitle, desktop && styles.heroTitleDesk]} numberOfLines={1}>
+                  {clipTitle(current.title)}
                 </Text>
                 <Text style={styles.heroMeta} numberOfLines={1}>
                   {current.author}
                   {current.at ? ` · ${current.at}` : ''}
                 </Text>
                 <View style={styles.progressRow}>
-                  <View style={styles.track} onLayout={(e) => setTrackW(e.nativeEvent.layout.width)}>
-                    <View style={[styles.trackFill, { width: `${Math.max(2, started ? shownPct : 0)}%` }]} />
+                  <View style={styles.pctPill}>
+                    <Text style={styles.pctLabel}>{started ? '已读' : '进度'}</Text>
+                    <Text testID="hero-pct" style={styles.heroPct}>
+                      {started ? `${Math.round(shownPct)}%` : '未读'}
+                    </Text>
                   </View>
-                  <Animated.View
-                    style={[
-                      styles.nowMarker,
-                      {
-                        opacity: trackW > 0 ? 1 : 0,
-                        transform: [
-                          {
-                            translateX: markerPos.interpolate({
-                              inputRange: [0, 100],
-                              outputRange: [0, trackW],
-                              extrapolate: 'clamp',
-                            }),
-                          },
-                        ],
-                      },
-                    ]}
-                    pointerEvents="none"
-                  >
-                    <View style={styles.nowDot} />
-                  </Animated.View>
-                  <Text testID="hero-pct" style={styles.heroPct}>
-                    {started ? `${Math.round(shownPct)}%` : '未读'}
-                  </Text>
                 </View>
                 <View style={styles.heroFoot}>
                   <Text style={styles.note} numberOfLines={1}>
@@ -500,17 +486,39 @@ export function ShelfScreen() {
           </GlassPanel>
         </Pressable>
       </Animated.View>
+      {desktop ? (
+        <GlassPanel r={radius.panel} style={styles.statPanel}>
+          <Text style={styles.statKicker}>书架概览</Text>
+          <View style={styles.statRow}>
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{shelf.length}</Text>
+              <Text style={styles.statLabel}>藏书</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statItem}>
+              <Text style={[styles.statNum, { color: colors.tint }]}>{inProgress}</Text>
+              <Text style={styles.statLabel}>在读</Text>
+            </View>
+            <View style={styles.statDivider} />
+            <View style={styles.statItem}>
+              <Text style={styles.statNum}>{done}</Text>
+              <Text style={styles.statLabel}>读完</Text>
+            </View>
+          </View>
+        </GlassPanel>
+      ) : null}
+      </View>
     </Rise>
   ) : null;
 
   return (
-    <View style={{ flex: 1, backgroundColor: editorial ? editorialColors.paper : undefined }}>
+    <View style={{ flex: 1, backgroundColor: editorial ? ed.paper : undefined }}>
       {editorial ? null : <Atmosphere mode="scenic" />}
       {editorial ? (
         <ShelfEditorial
           shelf={shelf}
           folders={folders}
-          visibleBooks={openShelf}
+          visibleBooks={looseBooks}
           current={current}
           pct={pct}
           started={started}
@@ -579,7 +587,9 @@ export function ShelfScreen() {
               <GlassCircle icon="search" label="找书" onPress={() => setTab('search')} />
             </View>
           </Rise>
-        ) : (
+        ) : null}
+        {desktop ? <View style={styles.toolbarRule} /> : null}
+        {desktop ? null : (
           /* 手机工具条：左侧标题不挤压，右侧三个圆形工具钮 */
           <Rise style={[styles.toolbar, { paddingTop: insets.top + 8 }]} distance={6} duration={360}>
             <View style={styles.mobileTitleWrap}>
@@ -887,6 +897,7 @@ export function ShelfScreen() {
         visible={!!activeFolder}
         folder={activeFolder}
         books={shelf}
+        folders={folders}
         onClose={() => setActiveFolderId(null)}
         onAddBooks={addBooksToFolder}
         onRemoveBook={removeBookFromFolder}
@@ -930,8 +941,6 @@ export function ShelfScreen() {
             paused={bgAudio.paused}
             onPress={openBackgroundAudio}
             testID="home-audio-float"
-            title={bgAudioTitle}
-            subtitle={bgAudioSubtitle}
             accessibilityLabel={
               bgAudio.kind === 'online-novel'
                 ? hideListenTitles
@@ -979,6 +988,7 @@ function ShelfBook({
   onDownload: () => void;
   onActions: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.95);
   const p = Math.max(0, Math.min(100, book.progress ?? 0));
   const unread = p <= 0;
@@ -1047,7 +1057,14 @@ function ShelfBook({
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   /* 单本下载入口：封角内侧的低对比小圆点 —— 只留一层淡墨遮罩，不描边、不投影、不悬浮出封面，静置时再降一点透明度 */
   bookDlBtn: {
     position: 'absolute',
@@ -1068,10 +1085,10 @@ const styles = StyleSheet.create({
   content: { paddingBottom: 140 },
   contentDesk: {
     width: '100%',
-    maxWidth: 1120,
+    maxWidth: DESK_MAX_W,
     alignSelf: 'center',
-    paddingHorizontal: 40,
-    paddingTop: 28,
+    paddingHorizontal: DESK_PAD_X,
+    paddingTop: 32,
     paddingBottom: 64,
   },
   toolbar: {
@@ -1086,6 +1103,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'space-between',
   },
+  toolbarRule: { height: 1, backgroundColor: colors.hairline, marginTop: 20 },
   mobileTitleWrap: { flex: 1, minWidth: 0 },
   mobileTitle: {
     fontFamily: fonts.sans,
@@ -1105,13 +1123,13 @@ const styles = StyleSheet.create({
   mobileTools: { flexDirection: 'row', alignItems: 'center', gap: 8, flexShrink: 0 },
   deskTitle: {
     fontFamily: fonts.sans,
-    fontSize: 32,
-    lineHeight: 39,
-    fontWeight: '500',
-    letterSpacing: -0.4,
+    fontSize: 28,
+    lineHeight: 34,
+    fontWeight: '600',
+    letterSpacing: -0.3,
     color: colors.ink,
   },
-  deskSub: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 20, color: colors.ink2, marginTop: 4 },
+  deskSub: { fontFamily: fonts.sans, fontSize: 13.5, lineHeight: 19, color: colors.ink2, marginTop: 4, ...tabular },
   tools: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   importPill: {
     height: 44,
@@ -1139,8 +1157,32 @@ const styles = StyleSheet.create({
   heroDesk: { paddingHorizontal: 0, marginTop: shelfSpace.moduleDesk },
   /* 手机卡片必须有内边距：GlassPanel 的 panel 自带 overflow hidden，无 padding 会让封面与百分比贴边裁切 */
   heroCard: { maxWidth: 760, padding: 16 },
-  heroCardDesk: { maxWidth: 760, padding: 24 },
-  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
+  heroCardDesk: { maxWidth: '100%' as unknown as number, padding: 24 },
+  heroWithSide: { flexDirection: 'row', alignItems: 'stretch', gap: 20 },
+  statPanel: { width: 272, padding: 20, justifyContent: 'space-between' },
+  statKicker: {
+    fontFamily: fonts.sans,
+    fontSize: 12,
+    lineHeight: 16,
+    fontWeight: '500',
+    color: colors.ink2,
+    letterSpacing: 0.4,
+  },
+  statRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 },
+  statItem: { flex: 1, alignItems: 'center', gap: 4 },
+  statNum: {
+    fontFamily: fonts.sans,
+    fontSize: 30,
+    lineHeight: 36,
+    fontWeight: '600',
+    color: colors.ink,
+    ...tabular,
+  },
+  statLabel: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 16, color: colors.ink2, letterSpacing: 0.4 },
+  statDivider: { width: 1, height: 34, backgroundColor: colors.hairline },
+  heroRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
+  heroText: { flex: 1, minWidth: 0, minHeight: 136, justifyContent: 'space-between' },
+  heroTextDesk: { minHeight: 182 },
   eyebrow: {
     fontFamily: fonts.sans,
     fontSize: 12.5,
@@ -1150,13 +1192,13 @@ const styles = StyleSheet.create({
   },
   heroTitle: {
     fontFamily: fonts.sans,
-    fontSize: 21,
-    lineHeight: 28,
+    fontSize: 16.5,
+    lineHeight: 23,
     fontWeight: '600',
     color: colors.ink,
     marginTop: 3,
   },
-  heroTitleDesk: { fontSize: 28, lineHeight: 36 },
+  heroTitleDesk: { fontSize: 20, lineHeight: 28 },
   heroMeta: {
     fontFamily: fonts.sans,
     fontSize: 13.5,
@@ -1164,47 +1206,34 @@ const styles = StyleSheet.create({
     color: colors.ink2,
     marginTop: 3,
   },
+  /* 百分比重做：去掉不可操作的进度条，改成「已读 + 百分比」小胶囊 */
   progressRow: {
-    height: 18,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    marginTop: 12,
+    marginTop: 8,
   },
-  track: {
-    flex: 1,
-    height: 3,
-    borderRadius: 2,
+  pctPill: {
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 4,
+    paddingHorizontal: 9,
+    paddingVertical: 3,
+    borderRadius: radius.pill,
     backgroundColor: colors.well,
-    overflow: 'hidden',
   },
-  trackFill: {
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: colors.tint,
-  },
-  nowMarker: {
-    position: 'absolute',
-    left: 0,
-    top: 2,
-    width: 14,
-    height: 14,
-    marginLeft: -7,
-    borderRadius: 7,
-    backgroundColor: colors.glass,
-    borderWidth: 2,
-    borderColor: colors.tint,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  nowDot: { width: 4, height: 4, borderRadius: 2, backgroundColor: colors.tint },
-  heroPct: {
-    minWidth: 44,
-    textAlign: 'right',
+  pctLabel: {
     fontFamily: fonts.sans,
-    fontSize: 13.5,
-    lineHeight: 19,
-    fontWeight: '600',
+    fontSize: 11,
+    lineHeight: 15,
+    fontWeight: '500',
+    color: colors.ink2,
+    letterSpacing: 0.2,
+  },
+  heroPct: {
+    fontFamily: fonts.sans,
+    fontSize: 12.5,
+    lineHeight: 17,
+    fontWeight: '700',
     color: colors.ink,
     ...tabular,
   },

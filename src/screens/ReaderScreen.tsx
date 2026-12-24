@@ -24,7 +24,8 @@ import { ReaderScroll } from '../components/ReaderScroll';
 import { PrimaryButton } from '../components/Glass';
 import { loadChapters } from '../books/importer';
 import { formatBytes } from '../api/bridge';
-import { colors, floatingShadow, fonts, radius, readerThemes, tabular, type ReaderTheme } from '../theme';
+import { floatingShadow, fonts, radius, readerThemes, nightReaderThemes, tabular, type ReaderTheme, type Palette } from '../theme';
+import { useDisplayMode, usePalette } from '../display';
 import { DUR, EASE_OUT, NATIVE, Pulse, usePressScale } from '../motion';
 import { useOlaValue } from '../anim/useOlaValue';
 import { listenSession } from '../audio/listenSession';
@@ -82,11 +83,18 @@ function clampPct(n: number): number {
  * - 听书：底部「听书」打开朗读面板，本机桥接 Edge 神经语音逐句朗读当前章节
  */
 export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => void }) {
+  const { colors, styles } = useThemed();
   const { prefs, setPrefs, updateProgress, showToast, inShelf, bridge, authToken, downloadShelfBook, downloadProgress } = useStore();
   const insets = useSafeAreaInsets();
-  const inkMode = !!prefs.inkMode || prefs.theme === 'ink';
-  const baseThemeKey: Exclude<ReaderThemeKey, 'ink'> = prefs.theme === 'ink' ? 'paper' : prefs.theme;
-  const theme = inkMode ? readerThemes.ink : readerThemes[baseThemeKey];
+  const displayMode = useDisplayMode();
+  const inkMode = displayMode === 'ink' || !!prefs.inkMode || prefs.theme === 'ink';
+  const nightMode = displayMode === 'night' || prefs.theme === 'night';
+  const baseThemeKey: Exclude<ReaderThemeKey, 'ink' | 'night'> = prefs.theme === 'ink' || prefs.theme === 'night' ? 'paper' : prefs.theme;
+  const theme: ReaderTheme = nightMode
+    ? nightReaderThemes[baseThemeKey]
+    : inkMode
+      ? { ...readerThemes[baseThemeKey], bodyFont: readerThemes.ink.bodyFont }
+      : readerThemes[baseThemeKey];
   const desktop = useIsDesktop();
   const bodyFont = theme.bodyFont ?? fonts.sans;
   /** 桌面阅读器左侧常驻目录栏（默认展开，可用顶部「目录」按钮收起） */
@@ -834,14 +842,14 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
               ? '本章已读完'
               : '点击播放，从本章开始朗读';
 
-  const themeLabel = inkMode ? '墨水屏' : theme.label;
-  const themeIcon: IconName = inkMode
-    ? 'pages'
-    : baseThemeKey === 'night'
-      ? 'sun'
-      : baseThemeKey === 'eye'
-        ? 'leaf'
-        : 'moon';
+  const themeLabel = inkMode ? '墨水屏' : nightMode ? '深夜' : theme.label;
+const themeIcon: IconName = inkMode
+  ? 'pages'
+  : nightMode
+  ? 'sun'
+  : baseThemeKey === 'eye'
+  ? 'leaf'
+  : 'moon';
   const curVoiceItem = voiceCatalog.find((v) => v.id === prefs.voice);
   const curVoiceName = curVoiceItem?.name ?? voiceName(prefs.voice);
   const curVoiceDesc = curVoiceItem?.desc ?? voiceDesc(prefs.voice);
@@ -1691,7 +1699,7 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
             {tocRows.map((c, i) => (
               <Pressable
                 key={`${c.t}-${i}`}
-                style={({ pressed }) => [styles.tocRow, pressed && { backgroundColor: 'rgba(17,17,19,0.04)' }]}
+                style={({ pressed }) => [styles.tocRow, pressed && { backgroundColor: nightMode ? 'rgba(214,204,185,0.06)' : 'rgba(17,17,19,0.04)' }]}
                 onPress={() => jumpChapter(i)}
                 accessibilityRole="button"
                 accessibilityLabel={c.t}
@@ -1725,17 +1733,21 @@ export function ReaderScreen({ book, onClose }: { book: Book; onClose: () => voi
           <Text style={styles.sheetTitle}>阅读主题</Text>
           <Text style={styles.sheetSub}>
             {inkMode
-              ? '当前已开启全局墨水屏模式，下方选择纸面主题会退出墨水屏'
-              : '选一个喜欢的纸面，立即应用到整本书'}
+              ? '阅读主题只作用于阅读页；当前为全局墨水屏，阅读页统一使用墨水屏'
+              : nightMode
+              ? '阅读主题只作用于阅读页；当前为全局深夜，阅读页统一使用暖夜纸墨'
+              : '选一个喜欢的纸面，仅应用于阅读页'}
           </Text>
         </View>
         <View style={styles.sheetBody}>
           <ThemePicker
-            value={inkMode ? undefined : baseThemeKey}
+            value={baseThemeKey}
             onChange={(k) => {
-              setPrefs({ theme: k, inkMode: false });
+              setPrefs({ theme: k });
               setThemeOpen(false);
-              showToast(`主题：${readerThemes[k].label}`);
+              showToast(
+                `阅读主题：${readerThemes[k].label}${nightMode ? ' · 夜间' : inkMode ? ' · 灰度' : ''}`,
+              );
             }}
           />
         </View>
@@ -1900,6 +1912,7 @@ function BarButton({
   active?: boolean;
   onPress: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const color = active ? theme.tint : theme.ink;
   const { scale, onPressIn, onPressOut } = usePressScale(0.92);
   return (
@@ -1935,6 +1948,7 @@ function ToolChip({
   compact?: boolean;
   onPress: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const color = active ? theme.tint : theme.ink;
   const { scale, onPressIn, onPressOut } = usePressScale(0.94);
   return (
@@ -1972,7 +1986,14 @@ const tchipStyles = StyleSheet.create({
   txt: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, fontWeight: '500' },
 });
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, zIndex: 80, elevation: 80 },
   mobileRow: { flex: 1 },
   deskRow: { flex: 1, flexDirection: 'row' },
@@ -2270,14 +2291,14 @@ const styles = StyleSheet.create({
     fontSize: 15,
     lineHeight: 22,
     color: colors.ink,
-    backgroundColor: '#FFFFFF',
+    backgroundColor: colors.glass,
   },
   noteActions: { flexDirection: 'row', gap: 10, marginTop: 14 },
   noteActionBtn: { flex: 1, height: 44, borderRadius: radius.control, alignItems: 'center', justifyContent: 'center' },
   noteCancelBtn: { backgroundColor: colors.well },
   noteCancelTxt: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 20, fontWeight: '500', color: colors.ink2 },
   noteSaveBtn: { backgroundColor: colors.ink },
-  noteSaveTxt: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 20, fontWeight: '500', color: '#FFFFFF' },
+  noteSaveTxt: { fontFamily: fonts.sans, fontSize: 15, lineHeight: 20, fontWeight: '500', color: colors.canvas },
   noteList: { maxHeight: 420, paddingHorizontal: 20 },
   noteRow: {
     paddingVertical: 14,

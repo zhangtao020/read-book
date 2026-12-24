@@ -1,6 +1,7 @@
 import React from 'react';
 import { StyleSheet, View } from 'react-native';
-import { colors } from '../theme';
+import { type Palette } from '../theme';
+import { usePalette } from '../display';
 import { INK_PAPER, useInkMode } from '../ink';
 
 /**
@@ -9,11 +10,19 @@ import { INK_PAPER, useInkMode } from '../ink';
  * 保留 mode 参数与组件名，页面无需改动；所有内容直接落在同一张纸上。
  */
 export function Atmosphere({ mode: _mode = 'quiet' }: { mode?: 'quiet' | 'scenic' }) {
+  const { colors, styles } = useThemed();
   const ink = useInkMode();
   return <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.paper, ink && styles.inkPaper]} />;
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   paper: { backgroundColor: colors.canvas },
   inkPaper: { backgroundColor: INK_PAPER },
 });

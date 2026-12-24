@@ -12,7 +12,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, radius, tabular } from '../theme';
+import { fonts, radius, tabular, type Palette } from '../theme';
+import { usePalette } from '../display';
 import type { Book } from '../types';
 import {
   getBookContentBytes,
@@ -68,6 +69,7 @@ const FILTERS: { key: FilterKey; label: string }[] = [
  * 存储路径等细节收进「文件存在哪里」折叠说明；书籍较多时用筛选、搜索与虚拟列表承载。
  */
 export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
+  const { colors, styles } = useThemed();
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
@@ -867,7 +869,14 @@ export function OfflineScreen({ visible, books, autoStart, onClose }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   rootInk: { backgroundColor: INK_PAPER },
   page: { flex: 1 },

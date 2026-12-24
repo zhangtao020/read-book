@@ -1,7 +1,8 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts } from '../theme';
+import { fonts, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { GlassCircle, GlassPill } from './Glass';
 import type { IconName } from './Icon';
 
@@ -35,6 +36,7 @@ export function ScreenHeader({
   onRightPress,
   inlineRight,
 }: Props) {
+  const { colors, styles } = useThemed();
   const insets = useSafeAreaInsets();
   const hasPill = !!pillIcon && !!pillText;
   const hasToolbar = (hasPill || !!rightIcon) && !inlineRight;
@@ -76,7 +78,14 @@ export function ScreenHeader({
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   wrap: {
     paddingHorizontal: 16,
     paddingBottom: 4,

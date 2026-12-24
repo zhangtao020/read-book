@@ -1,7 +1,8 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { listenSession, type ListenSnapshot } from '../audio/listenSession';
-import { colors, floatingShadow, fonts, radius } from '../theme';
+import { floatingShadow, fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { Icon } from './Icon';
 
 /**
@@ -19,6 +20,7 @@ export function ListenMiniBar({
   desktop?: boolean;
   onOpen: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const playing = snap.phase === 'playing';
   const status = snap.phase === 'loading' ? '正在准备语音…' : snap.phase === 'paused' ? '已暂停' : '正在朗读';
   const pct =
@@ -71,7 +73,14 @@ export function ListenMiniBar({
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   layer: {
     position: 'absolute',
     left: 20,

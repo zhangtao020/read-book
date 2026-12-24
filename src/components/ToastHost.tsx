@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, Text, View } from 'react-native';
-import { colors, fonts, radius } from '../theme';
+import { fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { useStore } from '../store';
 import { DUR, EASE_OUT, NATIVE } from '../motion';
 
 /** 全局轻提示：悬浮在标签栏上方，墨色胶囊 + 画布色文字，淡入并上浮，自动淡出 */
 export function ToastHost() {
+  const { colors, styles } = useThemed();
   const { toast } = useStore();
   const [msg, setMsg] = useState('');
   const v = useRef(new Animated.Value(0)).current;
@@ -38,7 +40,14 @@ export function ToastHost() {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   wrap: {
     position: 'absolute',
     left: 20,

@@ -12,13 +12,13 @@ import {
   clearPreloadedSource,
   createAudioPlayer,
   preload,
-  setAudioModeAsync,
   type AudioPlayer,
 } from 'expo-audio';
 import * as Speech from 'expo-speech';
 import { edgeRate, voiceEngine, voiceName, type TtsChunk } from './voices';
 import { fetchTtsBytes } from './ttsFetch';
 import { getCachedAudio, putCachedAudio } from './audioCache';
+import { ensureNativeAudioSession, installNativeAudioKeeper } from './nativeAudioService';
 
 export type ListenPhase = 'idle' | 'loading' | 'playing' | 'paused' | 'error';
 
@@ -158,6 +158,7 @@ export class ListenEngine {
         }
       } else if (src === 'native-audio') {
         try {
+          void ensureNativeAudioSession();
           this.nativePlayer?.play();
         } catch {
           // 忽略
@@ -326,23 +327,14 @@ export class ListenEngine {
   }
 
   /**
-   * 原生端音频会话：允许静音键下播放、切后台/锁屏继续播，
-   * 并以 doNotMix 独占音频焦点，锁屏媒体控制才会绑定到当前播放器。
+   * 原生端系统音频服务：允许静音键下播放、切后台/锁屏继续播，
+   * 并以 doNotMix 独占音频焦点 + 显式激活会话，锁屏媒体控制才会绑定到当前播放器。
    */
   private async configureNativeAudioMode(): Promise<void> {
     if (Platform.OS === 'web' || this.nativeAudioConfigured) return;
-    try {
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        shouldPlayInBackground: true,
-        interruptionMode: 'doNotMix',
-        allowsRecording: false,
-        shouldRouteThroughEarpiece: false,
-      });
-      this.nativeAudioConfigured = true;
-    } catch {
-      // 配置失败仍尝试播放；部分系统版本可能不允许某些组合
-    }
+    installNativeAudioKeeper();
+    await ensureNativeAudioSession();
+    this.nativeAudioConfigured = true;
   }
 
   private nativeLockScreenMetadata() {
@@ -448,14 +440,17 @@ export class ListenEngine {
 
       let played = false;
       if (this.mode === 'neural') {
-        const next = this.queue[this.idx + 1];
-        if (next) this.preloadNativeUrl(this.ttsUrl(next.text));
+        // 原生后台播放时多预取后 3 句，缩短句间等待，避免系统判定无声而挂起
+        for (let ahead = 1; ahead <= 3; ahead += 1) {
+          const next = this.queue[this.idx + ahead];
+          if (next) this.preloadNativeUrl(this.ttsUrl(next.text));
+        }
         played = await this.playNativeUrl(this.ttsUrl(chunk.text), token);
       }
       if (token !== this.token) return;
 
       if (!played) {
-        this.clearNativeLockScreen();
+        // 回退系统朗读时保留锁屏媒体会话，后台仍按音频应用继续朗读
         if (!this.speaking) {
           this.speaking = true;
           this.mode = 'system';

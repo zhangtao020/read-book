@@ -11,10 +11,11 @@ import { Icon } from '../components/Icon';
 import { ScreenHeader } from '../components/ScreenHeader';
 import { DEMO_RESULTS } from '../data/demo';
 import { searchBooks } from '../api/bridge';
-import { colors, fonts, radius, tabular } from '../theme';
+import { fonts, radius, tabular, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { Pulse, Rise, ScalePressable } from '../motion';
 import { useStore } from '../store';
-import { useIsDesktop } from '../layout';
+import { useIsDesktop, DESK_MAX_W, DESK_PAD_X } from '../layout';
 import type { Book } from '../types';
 
 type Chip = 'all' | 'epub' | 'pdf' | 'zh' | 'en';
@@ -157,6 +158,7 @@ function rotateList<T>(list: T[], seed: number): T[] {
 
 /** 找书（列表屏幕）：安静氛围 → 大标题 → 玻璃搜索框 + 胶囊筛选 → 结果列表面板 */
 export function SearchScreen() {
+  const { colors, styles } = useThemed();
   const { bridge, checkBridge, showToast } = useStore();
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
@@ -518,21 +520,28 @@ export function SearchScreen() {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   content: { paddingBottom: 140 },
   contentDesk: {
     width: '100%',
-    maxWidth: 1120,
+    maxWidth: DESK_MAX_W,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
     paddingTop: 28,
     paddingBottom: 64,
   },
   deskHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   deskTitle: {
     fontFamily: fonts.sans,
-    fontSize: 32,
-    lineHeight: 39,
+    fontSize: 28,
+    lineHeight: 34,
     fontWeight: '600',
     letterSpacing: -0.4,
     color: colors.ink,
@@ -540,9 +549,9 @@ const styles = StyleSheet.create({
   deskSub: { fontFamily: fonts.sans, fontSize: 14, lineHeight: 20, color: colors.ink2, marginTop: 4 },
   deskTools: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   body: { paddingHorizontal: 16 },
-  bodyDesk: { paddingHorizontal: 0, marginTop: 28, maxWidth: 960 },
+  bodyDesk: { paddingHorizontal: 0, marginTop: 28 },
   filterRow: { flexDirection: 'row', alignItems: 'center', gap: 16 },
-  searchFieldDesk: { marginTop: 0, flex: 1, maxWidth: 560, height: 46, paddingHorizontal: 16 },
+  searchFieldDesk: { marginTop: 0, flex: 1, maxWidth: 640, height: 46, paddingHorizontal: 16 },
   panelDesk: { marginHorizontal: 0, marginTop: 12 },
   hintDesk: { paddingHorizontal: 0, fontSize: 13, lineHeight: 19, marginTop: 16 },
   searchField: {
@@ -579,7 +588,7 @@ const styles = StyleSheet.create({
     backgroundColor: colors.ink,
   },
   chipText: { fontFamily: fonts.sans, fontSize: 13, lineHeight: 18, fontWeight: '500', color: colors.ink2 },
-  chipTextOn: { fontWeight: '500', color: '#FFFFFF' },
+  chipTextOn: { fontWeight: '500', color: colors.canvas },
   recoHead: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -588,7 +597,7 @@ const styles = StyleSheet.create({
     marginTop: 18,
     marginBottom: 2,
   },
-  recoHeadDesk: { paddingHorizontal: 0, marginTop: 24, maxWidth: 960 },
+  recoHeadDesk: { paddingHorizontal: 0, marginTop: 24 },
   recoTitle: { fontFamily: fonts.sans, fontSize: 17, lineHeight: 23, fontWeight: '600', color: colors.ink },
   recoSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 18, color: colors.ink2, marginTop: 2 },
   recoRefresh: {

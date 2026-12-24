@@ -9,7 +9,8 @@ import {
   type ViewStyle,
 } from 'react-native';
 import { Icon, type IconName } from './Icon';
-import { colors, floatingShadow, fonts, glassShadow, radius } from '../theme';
+import { floatingShadow, fonts, glassShadow, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { usePressScale } from '../motion';
 
 const RIM = 0.75;
@@ -26,6 +27,7 @@ export function GlassPanel({
   clear?: boolean;
   r?: number;
 }) {
+  const { colors, styles } = useThemed();
   const bg = clear ? colors.glassClear : colors.glass;
   return (
     <View
@@ -47,7 +49,7 @@ export function GlassCircle({
   label,
   size = 44,
   iconSize = 20,
-  color = colors.ink,
+  color,
   style,
 }: {
   icon: IconName;
@@ -58,6 +60,7 @@ export function GlassCircle({
   color?: string;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.94);
   return (
     <Animated.View
@@ -75,7 +78,7 @@ export function GlassCircle({
         accessibilityLabel={label}
         style={styles.fillCenter}
       >
-        <Icon name={icon} size={iconSize} color={color} />
+        <Icon name={icon} size={iconSize} color={color ?? colors.ink} />
       </Pressable>
     </Animated.View>
   );
@@ -93,6 +96,7 @@ export function GlassPill({
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.96);
   return (
     <Animated.View style={[styles.pill, style, { transform: [{ scale }] }]}>
@@ -127,6 +131,7 @@ export function PrimaryButton({
   busy?: boolean;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.97);
   const off = disabled || busy;
   return (
@@ -165,6 +170,7 @@ export function SecondaryButton({
   onPress?: () => void;
   style?: StyleProp<ViewStyle>;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.97);
   return (
     <Animated.View style={[styles.secondary, style, { transform: [{ scale }] }]}>
@@ -182,7 +188,14 @@ export function SecondaryButton({
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   panel: {
     borderWidth: RIM,
     overflow: 'hidden',
@@ -222,7 +235,7 @@ const styles = StyleSheet.create({
     borderRadius: radius.control,
     backgroundColor: colors.glow,
     borderWidth: RIM,
-    borderColor: 'rgba(26,25,22,0.14)',
+    borderColor: colors.rim,
     paddingHorizontal: 20,
   },
   btnInner: {

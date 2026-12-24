@@ -71,6 +71,7 @@ const DEFAULT_PREFS: ReaderPrefs = {
   fontSize: 18,
   lineSpacing: LINE_SPACING_DEFAULT,
   theme: 'paper',
+  displayMode: 'day',
   inkMode: false,
   turn: 'slide',
   voice: DEFAULT_VOICE,
@@ -82,11 +83,21 @@ function normalizePrefs(raw: Partial<ReaderPrefs> | null | undefined): ReaderPre
   const p = raw || {};
   const rawTheme = ['paper', 'sepia', 'eye', 'ink', 'night'].includes(String(p.theme)) ? p.theme! : 'paper';
   const legacyInk = rawTheme === 'ink';
+  // 旧数据迁移：theme==='ink'（或旧 inkMode）→ 全局墨水屏；theme==='night' → 全局深夜模式
+  const legacyNight = rawTheme === 'night';
+  const displayMode: ReaderPrefs['displayMode'] = ['day', 'night', 'ink'].includes(String(p.displayMode))
+    ? (p.displayMode as ReaderPrefs['displayMode'])
+    : legacyInk || p.inkMode === true
+      ? 'ink'
+      : legacyNight
+        ? 'night'
+        : 'day';
   return {
     fontSize: Math.min(24, Math.max(15, Number(p.fontSize) || 18)),
     lineSpacing: clampLineSpacing(Number(p.lineSpacing) || LINE_SPACING_DEFAULT),
-    theme: legacyInk ? 'paper' : rawTheme,
-    inkMode: typeof p.inkMode === 'boolean' ? p.inkMode : legacyInk,
+    theme: legacyInk || legacyNight ? 'paper' : rawTheme,
+    displayMode,
+    inkMode: displayMode === 'ink',
     turn: ['slide', 'curl', 'cover', 'fade', 'none', 'scroll'].includes(String(p.turn)) ? p.turn! : 'slide',
     voice: normalizeVoice(p.voice),
     ttsRate: normalizeRate(p.ttsRate),
@@ -1423,7 +1434,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   );
 
   const setPrefs = useCallback((p: Partial<ReaderPrefs>) => {
-    setPrefsState((prev) => ({ ...prev, ...p }));
+    setPrefsState((prev) => {
+      const next = { ...prev, ...p };
+      // 兼容旧调用：只改 inkMode 时同步 displayMode，只改 displayMode 时同步 inkMode
+      if (p.displayMode !== undefined && p.inkMode === undefined) {
+        next.inkMode = p.displayMode === 'ink';
+      } else if (p.inkMode !== undefined && p.displayMode === undefined) {
+        next.displayMode = p.inkMode ? 'ink' : prev.displayMode === 'ink' ? 'day' : prev.displayMode;
+      }
+      return next;
+    });
   }, []);
 
   const openReader = useCallback(

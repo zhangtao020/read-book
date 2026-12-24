@@ -14,6 +14,8 @@ export const colors = {
   ink2: '#676259',
   ink3: '#A49E92',
   tint: '#8F5E17',
+  tintSoft: 'rgba(180,121,31,0.13)',
+  amberWash: '#F7F0E4',
   glow: '#E6D2A8',
   mist: '#DCE5EB',
   warm: '#F3EFE8',
@@ -25,6 +27,36 @@ export const colors = {
   error: '#B0432D',
   success: '#3F6F51',
   backdrop: '#E3E3DF',
+};
+
+export type Palette = typeof colors;
+
+/**
+ * 深夜模式（暖夜 · 低对比）色板 — 对齐「水滴胶囊」经典版 / 常规界面。
+ * 夜纸是带暖棕的墨色 #1E1A15（不是纯黑）；主墨 #D6CCB9 对夜纸 10.9:1（仍高于 WCAG AAA 7:1），
+ * 次墨 6.6:1、弱墨 4.7:1；强调色保留灯下琥珀 #DBA653（7.9:1）。
+ * 说明：cream 在经典版里是「深色/强调色块上的字与图标」，深夜模式反转为深墨 #1E1A15。
+ */
+export const nightColors: Palette = {
+  canvas: '#1E1A15',
+  well: '#352D22',
+  hairline: '#40382C',
+  ink: '#D6CCB9',
+  ink2: '#A99E8B',
+  ink3: '#8F8470',
+  tint: '#DBA653',
+  tintSoft: 'rgba(219,166,83,0.16)',
+  amberWash: '#33291C',
+  glow: '#3B3121',
+  mist: '#2A3138',
+  warm: '#262019',
+  cream: '#1E1A15',
+  glass: '#2A241C',
+  glassClear: '#322B21',
+  rim: 'rgba(214,204,185,0.10)',
+  error: '#E27C64',
+  success: '#86B494',
+  backdrop: '#0F0D0A',
 };
 
 export const fonts = {
@@ -161,15 +193,49 @@ export const readerThemes: Record<ReaderThemeName, ReaderTheme> = {
     tint: '#2B2B2B',
     bodyFont: serifBody,
   },
+  /** 深夜（暖夜 · 低对比）：夜纸 #1E1A15 + 暖墨 #D6CCB9（10.9:1），与全局深夜模式同一套纸墨 */
   night: {
-    label: '夜间',
-    bg: '#0B0B0D',
-    ink: '#F5F5F7',
-    ink2: '#98989F',
-    line: 'rgba(245,245,247,0.12)',
-    well: '#2A2A2E',
-    glass: '#1C1C1F',
-    rim: 'rgba(245,245,247,0.12)',
-    tint: '#E9B45C',
+    label: '深夜',
+    bg: '#1E1A15',
+    ink: '#D6CCB9',
+    ink2: '#A99E8B',
+    line: 'rgba(214,204,185,0.13)',
+    well: '#352D22',
+    glass: '#2A241C',
+    rim: 'rgba(214,204,185,0.12)',
+    tint: '#DBA653',
+  },
+};
+
+/**
+ * 深夜模式下的分主题配色：保持暖夜低对比，只让纸面与墨色随所选主题略有偏移，
+ * 这样在深夜模式里切换「原纸 / 米黄 / 护眼绿」也能立刻看出变化，而不是一律同一套暖夜。
+ */
+export const nightReaderThemes: Record<'paper' | 'sepia' | 'eye', ReaderTheme> = {
+  /** 原纸 → 暖夜（与全局深夜模式同纸墨） */
+  paper: readerThemes.night,
+  /** 米黄 → 偏棕的烛纸夜色，更暖更黄一点 */
+  sepia: {
+    label: '米黄',
+    bg: '#211A12',
+    ink: '#DECDB0',
+    ink2: '#B09F84',
+    line: 'rgba(222,205,176,0.13)',
+    well: '#3A2E1F',
+    glass: '#2D2318',
+    rim: 'rgba(222,205,176,0.12)',
+    tint: '#DBA653',
+  },
+  /** 护眼绿 → 墨绿夜色，降蓝光、昏暗中更柔 */
+  eye: {
+    label: '护眼绿',
+    bg: '#161F19',
+    ink: '#C6D4C1',
+    ink2: '#95A794',
+    line: 'rgba(198,212,193,0.13)',
+    well: '#2A382E',
+    glass: '#1F2A22',
+    rim: 'rgba(198,212,193,0.12)',
+    tint: '#A3BE93',
   },
 };

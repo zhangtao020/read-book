@@ -5,7 +5,8 @@ import { PrimaryButton, SecondaryButton } from './Glass';
 import { Sheet } from './Sheet';
 import type { DownloadDoneInfo } from './DownloadDoneSheet';
 import { downloadPercent, downloadStageText } from '../books/downloadStatus';
-import { colors, fonts, tabular } from '../theme';
+import { fonts, tabular, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { useStore } from '../store';
 import type { Book } from '../types';
 
@@ -18,6 +19,7 @@ type Props = {
 
 /** 书籍详情弹层：封面 + 标题 + 四个事实字段 + 简介 + 次/主两个胶囊按钮 */
 export function BookDetailSheet({ book, onClose, onDownloadDone }: Props) {
+  const { colors, styles } = useThemed();
   const { addToShelf, downloadShelfBook, inShelf, showToast, downloadProgress } = useStore();
   const [downloading, setDownloading] = useState(false);
   const [saved, setSaved] = useState<{ path?: string; name?: string } | null>(null);
@@ -133,6 +135,7 @@ export function BookDetailSheet({ book, onClose, onDownloadDone }: Props) {
 }
 
 function Fact({ k, v }: { k: string; v: string }) {
+  const { colors, styles } = useThemed();
   return (
     <View style={styles.fact}>
       <Text style={styles.factK}>{k}</Text>
@@ -143,7 +146,14 @@ function Fact({ k, v }: { k: string; v: string }) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   head: { flexDirection: 'row', gap: 16, paddingHorizontal: 20, paddingTop: 16 },
   headBody: { flex: 1, minWidth: 0, paddingTop: 2 },
   title: {

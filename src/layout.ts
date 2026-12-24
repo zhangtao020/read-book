@@ -3,7 +3,10 @@ import { Platform, useWindowDimensions } from 'react-native';
 /** 桌面布局断点：Windows 桌面版（Electron）与宽屏 Web 生效；手机竖屏保持原生 iOS 布局 */
 export const DESKTOP_BP = 960;
 /** 桌面左侧导航栏宽度 */
-export const SIDEBAR_W = 232;
+export const SIDEBAR_W = 248;
+/** 桌面版内容列最大宽度与页面左右留白：所有页面共用同一版心，避免宽屏下内容缩成一窄条 */
+export const DESK_MAX_W = 1200;
+export const DESK_PAD_X = 40;
 
 /**
  * 手机浏览器（含开启「桌面版网站」的移动端）始终使用移动端布局。

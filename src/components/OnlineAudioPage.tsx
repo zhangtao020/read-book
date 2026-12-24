@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { Icon } from './Icon';
+import { AudioRateControl } from './AudioRateControl';
 import { useStore } from '../store';
 import { fonts, radius, tabular, type ReaderTheme } from '../theme';
 import {
@@ -53,6 +54,11 @@ export function OnlineAudioPanel({ book, chapters, theme, maxListHeight = 260 }:
     onlineAudioSession.subscribe,
     onlineAudioSession.getSnapshot,
     onlineAudioSession.getSnapshot
+  );
+  const onlineRate = useSyncExternalStore(
+    onlineAudioSession.subscribe,
+    onlineAudioSession.getRate,
+    onlineAudioSession.getRate
   );
   const here = snap && snap.bookId === book.id ? snap : null;
 
@@ -322,6 +328,18 @@ export function OnlineAudioPanel({ book, chapters, theme, maxListHeight = 260 }:
         </Pressable>
       </View>
 
+      {/* 整体播放倍速：跨集 / 跨页面共用同一档，参考阅读器听书面板的语速 UI */}
+      {hasItems ? (
+        <View style={styles.rateRow}>
+          <AudioRateControl
+            rate={onlineRate}
+            onChange={(r) => onlineAudioSession.setRate(r)}
+            palette={theme}
+            testIDPrefix="online-rate"
+          />
+        </View>
+      ) : null}
+
       {loading ? (
         <View style={styles.center}>
           <ActivityIndicator color={theme.tint} />
@@ -374,6 +392,7 @@ export function OnlineAudioPanel({ book, chapters, theme, maxListHeight = 260 }:
 
 const styles = StyleSheet.create({
   wrap: { width: '100%', gap: 6 },
+  rateRow: { paddingHorizontal: 2, paddingTop: 6, paddingBottom: 2 },
   toolBar: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -11,8 +11,11 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Icon } from '../components/Icon';
+import { AudioRateControl } from '../components/AudioRateControl';
 import { Rise, usePressScale } from '../motion';
-import { colors, fonts, tabular } from '../theme';
+import { fonts, tabular, type Palette } from '../theme';
+import { DESK_MAX_W, DESK_PAD_X } from '../layout';
+import { usePalette } from '../display';
 import type { NovelAudioChapter, NovelAudioNovel } from '../api/novelAudio';
 import type { OnlineAudioSnapshot } from '../audio/onlineSession';
 import {
@@ -34,6 +37,7 @@ import type { ListenUIProps } from './ListenScreen';
  * 与章节列表页（白卡列表 + 悬浮迷你播放条）沿用经典版的圆角与投影语言。
  */
 export function ListenClassic(props: ListenUIProps) {
+  const { colors, styles } = useThemed();
   if (props.activeNovel) return <ClassicChapters {...props} novel={props.activeNovel} />;
   return <ClassicShelf {...props} />;
 }
@@ -59,9 +63,10 @@ function ClassicShelf({
   onOpenNovel,
   onContinue,
 }: ListenUIProps) {
-  const pagePad = desktop ? 40 : 20;
+  const { colors, styles } = useThemed();
+  const pagePad = desktop ? DESK_PAD_X : 20;
   const panelPad = 14;
-  const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 2;
+  const cols = desktop ? (layoutWidth >= 1120 ? 7 : 6) : 2;
   const gap = desktop ? 16 : 12;
   // 面板有 0.75pt 描边（左右共占 ~2），扣掉描边宽度，两张书格才不会在边界处换行
   const colW = Math.max(
@@ -220,6 +225,7 @@ function ClState({
   onRetry?: () => void;
   retryLabel?: string;
 }) {
+  const { colors, styles } = useThemed();
   return (
     <View style={styles.statePanel}>
       {loading ? <ActivityIndicator color={colors.tint} style={{ alignSelf: 'flex-start', marginBottom: 10 }} /> : null}
@@ -255,6 +261,7 @@ function ClBook({
   progress: ListenProgressMap;
   onOpen: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.985);
   const pg: ListenProgress | undefined = progress[String(novel.id)];
   const pct = pg ? Math.round(Math.max(0, Math.min(1, pg.ratio || 0)) * 100) : 0;
@@ -304,6 +311,7 @@ function ClBook({
 
 /** 经典书封：书皮色渐变 + 左上耳机圆标 + 书名 / 作者 / 集数 */
 function ClCover({ novel, mini = false }: { novel: NovelAudioNovel; mini?: boolean }) {
+  const { colors, styles } = useThemed();
   const p = listenPalette(novel.id);
   return (
     <LinearGradient
@@ -339,6 +347,7 @@ function ClCover({ novel, mini = false }: { novel: NovelAudioNovel; mini?: boole
 
 /** 隐藏书名态的封面：灰底圆角 + 耳机圆标 + 「书名已隐藏」 */
 function ClCoverHidden({ mini = false }: { count?: number; mini?: boolean }) {
+  const { colors, styles } = useThemed();
   return (
     <View style={[styles.coverHidden, mini && styles.coverHiddenMini]}>
       <View style={[styles.hmBox, mini && styles.hmBoxMini]}>
@@ -376,7 +385,10 @@ function ClassicChapters({
   onToggleDownloadAll,
   onMiniToggle,
   onMiniStop,
+  onlineRate,
+  onOnlineRateChange,
 }: ListenUIProps & { novel: NovelAudioNovel }) {
+  const { colors, styles } = useThemed();
   const items = activeState?.items || [];
   const loading = activeState ? activeState.loading : true;
   const error = activeState?.error || null;
@@ -491,6 +503,16 @@ function ClassicChapters({
           </Pressable>
         </View>
 
+        {/* 整体播放倍速：所有在线集共用一档，跨集 / 锁屏 / 回阅读器保持一致 */}
+        <View style={{ marginTop: 12, marginBottom: 4, paddingHorizontal: 2 }}>
+          <AudioRateControl
+            rate={onlineRate}
+            onChange={onOnlineRateChange}
+            palette={colors}
+            testIDPrefix="listen-rate-online"
+          />
+        </View>
+
         {loading && !items.length ? (
           <View style={{ marginTop: 8, paddingHorizontal: 4 }}>
             <ClState title="正在获取章节…" sub="正在从在线听书服务读取章节列表。" loading />
@@ -560,6 +582,7 @@ function ClRow({
   onDownload: () => void;
   onDeleteDownload: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const isPlaying = current && phase === 'playing';
   const isLoading = current && phase === 'loading';
   const meta = [minutesLabel(chapter.duration_sec), shanghaiMMDD(chapter.created_at)].filter(Boolean).join(' · ');
@@ -627,6 +650,7 @@ function ClassicMini({
   onToggle: () => void;
   onStop: () => void;
 }) {
+  const { colors, styles } = useThemed();
   const playing = snap.phase === 'playing';
   const loading = snap.phase === 'loading';
   const dur = snap.durationSec > 0 ? snap.durationSec : 0;
@@ -711,14 +735,21 @@ const miniShadow: object =
         elevation: 10,
       };
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   content: { paddingHorizontal: 20 },
   contentDesk: {
     width: '100%',
-    maxWidth: 1120,
+    maxWidth: DESK_MAX_W,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
   },
 
   /* 顶部：标题 + 隐藏书名按钮 */
@@ -974,7 +1005,7 @@ const styles = StyleSheet.create({
     borderRadius: 21,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: '#DDD8CD',
+    backgroundColor: colors.well,
   },
   hmBoxMini: { width: 30, height: 30, borderRadius: 15 },
   hmTxt: {
@@ -1060,7 +1091,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 880,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
   },
   chero: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
   cheroCover: { width: 72, flexShrink: 0, borderRadius: 8 },
@@ -1146,12 +1177,12 @@ const styles = StyleSheet.create({
     paddingVertical: 8,
     paddingHorizontal: 2,
     borderBottomWidth: 1,
-    borderBottomColor: 'rgba(26,25,22,0.07)',
+    borderBottomColor: colors.hairline,
     borderRadius: 10,
   },
   rowLast: { borderBottomColor: 'transparent' },
   rowCur: {
-    backgroundColor: 'rgba(143,94,23,0.085)',
+    backgroundColor: colors.amberWash,
     borderBottomColor: 'transparent',
     paddingLeft: 6,
     paddingRight: 4,

@@ -11,9 +11,12 @@ import {
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { Icon } from '../components/Icon';
+import { AudioRateControl } from '../components/AudioRateControl';
 import { Rise, usePressScale } from '../motion';
 import { fonts, tabular } from '../theme';
-import { editorialColors as ED } from '../editorialTheme';
+import { DESK_MAX_W, DESK_PAD_X } from '../layout';
+import type { EditorialPalette } from '../editorialTheme';
+import { useEditorial } from '../display';
 import type { NovelAudioChapter, NovelAudioNovel } from '../api/novelAudio';
 import type { OnlineAudioSnapshot } from '../audio/onlineSession';
 import {
@@ -35,6 +38,7 @@ import type { ListenUIProps } from './ListenScreen';
  * 与章节列表页（全屏视图 + 底部迷你播放条）都按编辑式纸面的语言绘制。
  */
 export function ListenEditorial(props: ListenUIProps) {
+  const { ED, styles } = useThemed();
   if (props.activeNovel) return <EditorialChapters {...props} novel={props.activeNovel} />;
   return <EditorialShelf {...props} />;
 }
@@ -60,8 +64,9 @@ function EditorialShelf({
   onOpenNovel,
   onContinue,
 }: ListenUIProps) {
-  const pagePad = desktop ? 40 : 20;
-  const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 2;
+  const { ED, styles } = useThemed();
+  const pagePad = desktop ? DESK_PAD_X : 20;
+  const cols = desktop ? (layoutWidth >= 1120 ? 7 : 6) : 2;
   const gap = desktop ? 16 : 14;
   const colW = Math.max(110, Math.floor((layoutWidth - pagePad * 2 - gap * (cols - 1)) / cols));
 
@@ -137,7 +142,7 @@ function EditorialShelf({
               accessibilityState={{ selected: hideTitles }}
               accessibilityLabel={hideTitles ? '显示全部书名' : '隐藏全部书名'}
             >
-              <Icon name={hideTitles ? 'eye' : 'eyeOff'} size={15} color={hideTitles ? ED.paperHi : ED.ink} strokeWidth={1.7} />
+              <Icon name={hideTitles ? 'eye' : 'eyeOff'} size={15} color={hideTitles ? ED.onInk : ED.ink} strokeWidth={1.7} />
               <Text style={[styles.hideTxt, hideTitles && styles.hideTxtOn]}>
                 {hideTitles ? '显示书名' : '隐藏书名'}
               </Text>
@@ -188,9 +193,9 @@ function EditorialShelf({
                   accessibilityRole="button"
                   accessibilityLabel="继续收听"
                 >
-                  <Icon name="play" size={11} color={ED.paperHi} />
+                  <Icon name="play" size={11} color={ED.onInk} />
                   <Text style={styles.ctaTxt}>继续收听</Text>
-                  <Icon name="chevron" size={13} color={ED.paperHi} strokeWidth={2} />
+                  <Icon name="chevron" size={13} color={ED.onInk} strokeWidth={2} />
                 </Pressable>
               </View>
             </Rise>
@@ -251,9 +256,10 @@ function EditorialState({
   onRetry?: () => void;
   retryLabel?: string;
 }) {
+  const { ED, styles } = useThemed();
   return (
     <View style={styles.statePanel}>
-      {loading ? <ActivityIndicator color={ED.seal} style={{ alignSelf: 'flex-start', marginBottom: 10 }} /> : null}
+      {loading ? <ActivityIndicator color={ED.sealMark} style={{ alignSelf: 'flex-start', marginBottom: 10 }} /> : null}
       <Text style={styles.stateTitle}>{title}</Text>
       {sub ? <Text style={styles.stateSub}>{sub}</Text> : null}
       {onRetry ? (
@@ -286,6 +292,7 @@ function EdBook({
   progress: ListenProgressMap;
   onOpen: () => void;
 }) {
+  const { ED, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.985);
   const pg: ListenProgress | undefined = progress[String(novel.id)];
   const pct = pg ? Math.round(Math.max(0, Math.min(1, pg.ratio || 0)) * 100) : 0;
@@ -336,6 +343,7 @@ function EdBook({
 
 /** 排版字体书封：书皮色渐变 + 左侧书脊线 + 右上「听」小印 + 书名 / 作者 / 集数 */
 function EdCover({ novel, mini = false }: { novel: NovelAudioNovel; mini?: boolean }) {
+  const { ED, styles } = useThemed();
   const p = listenPalette(novel.id);
   const eps = `${novel.chapter_count || 0} 集`;
   return (
@@ -369,6 +377,7 @@ function EdCover({ novel, mini = false }: { novel: NovelAudioNovel; mini?: boole
 
 /** 隐藏书名态的封面：纸灰底 + 耳机 + 「书名已隐藏」，集数 / 有声书 角标保留 */
 function EdCoverHidden({ count, mini = false }: { count?: number; mini?: boolean }) {
+  const { ED, styles } = useThemed();
   return (
     <View style={[styles.coverHidden, mini && styles.coverHiddenMini]}>
       {mini ? null : <Text style={styles.hmKind}>有声书</Text>}
@@ -408,7 +417,10 @@ function EditorialChapters({
   onToggleDownloadAll,
   onMiniToggle,
   onMiniNext,
+  onlineRate,
+  onOnlineRateChange,
 }: ListenUIProps & { novel: NovelAudioNovel }) {
+  const { ED, styles } = useThemed();
   const items = activeState?.items || [];
   const loading = activeState ? activeState.loading : true;
   const error = activeState?.error || null;
@@ -483,7 +495,7 @@ function EditorialChapters({
             accessibilityRole="button"
             accessibilityLabel={cta.label}
           >
-            <Icon name={playing ? 'pause' : 'play'} size={11} color={ED.paperHi} strokeWidth={2} />
+            <Icon name={playing ? 'pause' : 'play'} size={11} color={ED.onInk} strokeWidth={2} />
             <Text style={styles.ctaTxt}>{cta.label}</Text>
           </Pressable>
           <Pressable
@@ -533,6 +545,16 @@ function EditorialChapters({
             <Icon name={batchRunning ? 'close' : 'download'} size={14} color={ED.ink2} strokeWidth={1.6} />
             <Text style={styles.chipTxt}>{batchRunning ? '停止下载' : '全部下载'}</Text>
           </Pressable>
+        </View>
+
+        {/* 整体播放倍速：所有在线集共用一档，跨集 / 锁屏 / 回阅读器保持一致 */}
+        <View style={{ marginTop: 12, marginBottom: 4, paddingHorizontal: 2 }}>
+          <AudioRateControl
+            rate={onlineRate}
+            onChange={onOnlineRateChange}
+            palette={{ ink: ED.ink, ink2: ED.ink2, well: ED.paper2, tint: ED.sealMark, glass: ED.paperHi }}
+            testIDPrefix="listen-rate-online"
+          />
         </View>
 
         {loading && !items.length ? (
@@ -602,6 +624,7 @@ function EdRow({
   onDownload: () => void;
   onDeleteDownload: () => void;
 }) {
+  const { ED, styles } = useThemed();
   const isPlaying = current && phase === 'playing';
   const isLoading = current && phase === 'loading';
   const meta = [minutesLabel(chapter.duration_sec), shanghaiMMDD(chapter.created_at)].filter(Boolean).join(' · ');
@@ -630,7 +653,7 @@ function EdRow({
         {dlState?.state === 'downloading' ? (
           <Text style={styles.dlPct}>{dlState.percent}%</Text>
         ) : downloaded ? (
-          <Icon name="check" size={16} color={ED.seal} strokeWidth={1.8} />
+          <Icon name="check" size={16} color={ED.sealMark} strokeWidth={1.8} />
         ) : (
           <Icon name="download" size={16} color={ED.ink3} strokeWidth={1.6} />
         )}
@@ -647,9 +670,9 @@ function EdRow({
         accessibilityLabel={isPlaying ? '暂停' : '播放'}
       >
         {isLoading ? (
-          <ActivityIndicator size="small" color={current ? ED.paperHi : ED.ink2} />
+          <ActivityIndicator size="small" color={current ? ED.onSeal : ED.ink2} />
         ) : (
-          <Icon name={isPlaying ? 'pause' : 'play'} size={13} color={current ? ED.paperHi : ED.ink2} strokeWidth={2} />
+          <Icon name={isPlaying ? 'pause' : 'play'} size={13} color={current ? ED.onSeal : ED.ink2} strokeWidth={2} />
         )}
       </Pressable>
     </View>
@@ -672,6 +695,7 @@ function EditorialMini({
   onToggle: () => void;
   onNext: () => void;
 }) {
+  const { ED, styles } = useThemed();
   const playing = snap.phase === 'playing';
   const loading = snap.phase === 'loading';
   const dur = snap.durationSec > 0 ? snap.durationSec : 0;
@@ -699,9 +723,9 @@ function EditorialMini({
         accessibilityLabel={playing ? '暂停' : '继续播放'}
       >
         {loading ? (
-          <ActivityIndicator size="small" color={ED.paperHi} />
+          <ActivityIndicator size="small" color={ED.onInk} />
         ) : (
-          <Icon name={playing ? 'pause' : 'play'} size={14} color={ED.paperHi} strokeWidth={2} />
+          <Icon name={playing ? 'pause' : 'play'} size={14} color={ED.onInk} strokeWidth={2} />
         )}
       </Pressable>
       <Pressable
@@ -726,9 +750,9 @@ function EditorialMini({
 
 const coverShadow: object =
   Platform.OS === 'web'
-    ? ({ boxShadow: '0 1px 0 rgba(27,26,23,0.05), 0 8px 14px -12px rgba(27,26,23,0.30)' } as object)
+    ? ({ boxShadow: '0 1px 0 rgba(0,0,0,0.05), 0 8px 14px -12px rgba(0,0,0,0.30)' } as object)
     : {
-        shadowColor: ED.ink,
+        shadowColor: '#000000',
         shadowOpacity: 0.18,
         shadowRadius: 8,
         shadowOffset: { width: 0, height: 4 },
@@ -737,23 +761,30 @@ const coverShadow: object =
 
 const miniShadow: object =
   Platform.OS === 'web'
-    ? ({ boxShadow: '0 -10px 24px -18px rgba(27,26,23,0.45)' } as object)
+    ? ({ boxShadow: '0 -10px 24px -18px rgba(0,0,0,0.45)' } as object)
     : {
-        shadowColor: ED.ink,
+        shadowColor: '#000000',
         shadowOpacity: 0.2,
         shadowRadius: 12,
         shadowOffset: { width: 0, height: -4 },
         elevation: 12,
       };
 
-const styles = StyleSheet.create({
+/** 主题化样式：纸质书色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const ED = useEditorial();
+  const styles = React.useMemo(() => makeStyles(ED), [ED]);
+  return { ED, styles };
+}
+
+const makeStyles = (ED: EditorialPalette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: ED.paper },
   content: { paddingHorizontal: 20 },
   contentDesk: {
     width: '100%',
-    maxWidth: 1120,
+    maxWidth: DESK_MAX_W,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
   },
 
   /* 刊头 */
@@ -778,7 +809,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 22,
     fontWeight: '700',
-    color: ED.paperHi,
+    color: ED.onSeal,
     includeFontPadding: false,
   },
   brandName: {
@@ -822,7 +853,7 @@ const styles = StyleSheet.create({
     marginTop: 16,
   },
   kicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sealDot: { width: 5, height: 5, backgroundColor: ED.seal },
+  sealDot: { width: 5, height: 5, backgroundColor: ED.sealMark },
   kickerTxt: {
     fontFamily: fonts.sans,
     fontSize: 11,
@@ -852,11 +883,11 @@ const styles = StyleSheet.create({
     letterSpacing: 0.3,
     color: ED.ink,
   },
-  hideTxtOn: { color: ED.paperHi },
+  hideTxtOn: { color: ED.onInk },
 
   /* 卷首：继续收听 */
   lead: { flexDirection: 'row', alignItems: 'flex-start', gap: 18, marginTop: 16 },
-  leadDesk: { maxWidth: 760 },
+  leadDesk: {},
   leadCover: { width: 84, marginTop: 4, borderRadius: 2 },
   leadBody: { flex: 1, minWidth: 0 },
   leadTitle: {
@@ -888,18 +919,18 @@ const styles = StyleSheet.create({
     fontSize: 20,
     lineHeight: 24,
     fontWeight: '700',
-    color: ED.seal,
+    color: ED.sealMark,
     ...tabular,
   },
   ptrack: { position: 'relative', height: 2, backgroundColor: ED.hair, marginTop: 7 },
-  pfill: { height: 2, backgroundColor: ED.seal },
+  pfill: { height: 2, backgroundColor: ED.sealMark },
   ptick: {
     position: 'absolute',
     top: -3,
     width: 1,
     height: 8,
     marginLeft: -0.5,
-    backgroundColor: ED.seal,
+    backgroundColor: ED.sealMark,
   },
   cta: {
     marginTop: 10,
@@ -919,7 +950,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '600',
     letterSpacing: 0.7,
-    color: ED.paperHi,
+    color: ED.onInk,
   },
   cut: { height: 1, backgroundColor: ED.hairStrong, opacity: 0.75, marginTop: 16 },
 
@@ -991,7 +1022,7 @@ const styles = StyleSheet.create({
     lineHeight: 18,
     fontWeight: '600',
     letterSpacing: 0.6,
-    color: ED.paperHi,
+    color: ED.onInk,
   },
 
   /* 书封 */
@@ -1140,7 +1171,7 @@ const styles = StyleSheet.create({
   },
   bookFoot: { flexDirection: 'row', alignItems: 'center', gap: 7, height: 16, marginTop: 6 },
   miniRule: { flex: 1, height: 1, backgroundColor: ED.hair, overflow: 'hidden' },
-  miniRuleFill: { height: 1, backgroundColor: ED.seal },
+  miniRuleFill: { height: 1, backgroundColor: ED.sealMark },
   bookState: {
     fontFamily: fonts.sans,
     fontSize: 10.5,
@@ -1209,7 +1240,7 @@ const styles = StyleSheet.create({
     width: '100%',
     maxWidth: 880,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
   },
   chero: { flexDirection: 'row', alignItems: 'flex-start', gap: 14 },
   cheroCover: { width: 76, flexShrink: 0, borderRadius: 2 },
@@ -1316,8 +1347,8 @@ const styles = StyleSheet.create({
     borderBottomColor: ED.hair,
     position: 'relative',
   },
-  rowCur: { backgroundColor: 'rgba(178,53,34,0.065)' },
-  rowCurBar: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 2, backgroundColor: ED.seal },
+  rowCur: { backgroundColor: ED.sealSoft },
+  rowCurBar: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 2, backgroundColor: ED.sealMark },
   idx: {
     width: 24,
     flexShrink: 0,
@@ -1328,7 +1359,7 @@ const styles = StyleSheet.create({
     color: ED.ink3,
     ...tabular,
   },
-  idxCur: { color: ED.seal, fontWeight: '700' },
+  idxCur: { color: ED.sealMark, fontWeight: '700' },
   rowMain: {
     flex: 1,
     minWidth: 0,
@@ -1366,7 +1397,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.sans,
     fontSize: 10.5,
     lineHeight: 12,
-    color: ED.seal,
+    color: ED.sealMark,
     ...tabular,
   },
   playBtn: {
@@ -1460,5 +1491,5 @@ const styles = StyleSheet.create({
     borderRadius: 2,
   },
   miniTrack: { position: 'absolute', left: 0, right: 0, bottom: 0, height: 2, backgroundColor: ED.hair },
-  miniFill: { height: 2, backgroundColor: ED.seal },
+  miniFill: { height: 2, backgroundColor: ED.sealMark },
 });

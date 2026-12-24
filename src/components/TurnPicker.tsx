@@ -1,7 +1,8 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Path, Rect } from 'react-native-svg';
-import { colors, fonts, radius } from '../theme';
+import { fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import type { TurnMode } from '../types';
 import { Icon } from './Icon';
 
@@ -25,10 +26,11 @@ type Props = {
 
 /** 每种翻页方式一张线性小示意图，像书页目录里的版式小样，不靠文字堆叠 */
 function TurnGlyph({ mode, active }: { mode: TurnMode; active: boolean }) {
+  const { colors, styles } = useThemed();
   const line = active ? colors.tint : colors.ink2;
   const soft = active ? colors.tint : colors.ink3;
   const paper = active ? colors.cream : colors.glass;
-  const fold = active ? 'rgba(143,94,23,0.20)' : 'rgba(103,98,89,0.16)';
+  const fold = active ? colors.amberWash : colors.rim;
   const common = { stroke: line, strokeWidth: 1.2, strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
 
   return (
@@ -100,6 +102,7 @@ function TurnGlyph({ mode, active }: { mode: TurnMode; active: boolean }) {
  * 三列两行的版式小样卡片，紧凑直观；阅读器底部「翻页」弹窗与「我的」页共用。
  */
 export function TurnPicker({ value, onChange }: Props) {
+  const { colors, styles } = useThemed();
   return (
     <View style={styles.grid}>
       {TURN_OPTIONS.map((opt) => {
@@ -137,7 +140,14 @@ export function TurnPicker({ value, onChange }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   grid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
@@ -156,7 +166,7 @@ const styles = StyleSheet.create({
   },
   tileActive: {
     borderColor: colors.tint,
-    backgroundColor: '#F7F0E4',
+    backgroundColor: colors.amberWash,
   },
   tileTop: {
     flexDirection: 'row',

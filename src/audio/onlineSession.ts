@@ -6,9 +6,14 @@
  * - 通过 useSyncExternalStore 订阅同一份状态，页面卸载后播放继续。
  */
 import { Platform } from 'react-native';
-import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createAudioPlayer, preload, type AudioPlayer } from 'expo-audio';
 import { getOfflineAudioUri, resolveAudioUrl, type OnlineAudioItem } from './onlineAudio';
 import { listenSession } from './listenSession';
+import { normalizeRate, snapRate, TTS_RATE_DEFAULT } from './voices';
+import { ensureNativeAudioSession, installNativeAudioKeeper } from './nativeAudioService';
+
+const ONLINE_RATE_KEY = 'cangjuan.onlineAudio.rate.v1';
 
 export type OnlinePhase = 'idle' | 'loading' | 'playing' | 'paused' | 'ended' | 'error';
 
@@ -28,6 +33,8 @@ export type OnlineAudioSnapshot = {
   durationSec: number;
   /** 当前播放的是本机已下载文件 */
   offline: boolean;
+  /** 整体播放倍速（0.5× – 2.0×，跨集 / 跨页面保持一致） */
+  rate: number;
   error?: string;
 };
 
@@ -54,6 +61,67 @@ class OnlineAudioSession {
   private seekTarget: number | null = null;
   private seekIssued = false;
   private seekIssuedAt = 0;
+  /** 在线听书整体播放倍速（全局共用，持久化） */
+  private rate = TTS_RATE_DEFAULT;
+  private rateHydrated = false;
+  /** 刚暂停后的短暂保护窗口：忽略暂停前已排队的 playing=true 状态回报，避免界面闪回播放态 */
+  private pauseGuardUntil = 0;
+  /** 已解析的在线音频地址与预加载标记（后台续播避免网络等待） */
+  private remoteUriCache = new Map<string, string>();
+  private prefetching = new Set<string>();
+
+  constructor() {
+    void this.hydrateRate();
+  }
+
+  /** 读取持久化的整体倍速 */
+  getRate = (): number => this.rate;
+
+  private async hydrateRate(): Promise<void> {
+    if (this.rateHydrated) return;
+    this.rateHydrated = true;
+    try {
+      const raw = await AsyncStorage.getItem(ONLINE_RATE_KEY);
+      if (raw == null || raw === '') return;
+      const saved = normalizeRate(raw);
+      this.rate = saved;
+      this.applyPlayerRate();
+      if (this.snap) this.setSnap({ ...this.snap, rate: saved });
+      else this.emit();
+    } catch {
+      // 读取失败保持默认 1×
+    }
+  }
+
+  /** 设置整体播放倍速（0.5×–2.0×，步进 0.05×），立即应用到当前播放器并持久化 */
+  setRate(next: number): void {
+    const saved = snapRate(next);
+    if (saved === this.rate) return;
+    this.rate = saved;
+    this.applyPlayerRate();
+    if (this.snap) this.setSnap({ ...this.snap, rate: saved });
+    else this.emit();
+    try {
+      void AsyncStorage.setItem(ONLINE_RATE_KEY, String(saved)).catch(() => {});
+    } catch {
+      // 忽略
+    }
+  }
+
+  private applyPlayerRate(): void {
+    const player = this.player;
+    if (!player) return;
+    try {
+      player.shouldCorrectPitch = true;
+      player.setPlaybackRate(this.rate, 'high');
+    } catch {
+      try {
+        player.playbackRate = this.rate;
+      } catch {
+        // 忽略
+      }
+    }
+  }
 
   subscribe = (cb: () => void): (() => void) => {
     this.listeners.add(cb);
@@ -90,6 +158,10 @@ class OnlineAudioSession {
     this.bookId = bookId;
     this.bookTitle = bookTitle;
     this.pendingSeekSec = startAtSec > 0.5 ? startAtSec : null;
+    this.remoteUriCache.clear();
+    this.prefetching.clear();
+    this.pauseGuardUntil = 0;
+    installNativeAudioKeeper();
     await this.load(clampIndex(index, items.length));
   }
 
@@ -103,11 +175,14 @@ class OnlineAudioSession {
       } catch {
         // 忽略
       }
+      this.pauseGuardUntil = Date.now() + 900;
       this.setSnap({ ...s, phase: 'paused' });
       return false;
     }
     if (s.phase === 'paused') {
+      this.pauseGuardUntil = 0;
       try {
+        void ensureNativeAudioSession();
         this.player.play();
       } catch {
         // 忽略
@@ -127,7 +202,8 @@ class OnlineAudioSession {
     } catch {
       // 忽略
     }
-    this.setSnap({ ...s, phase: 'paused' });
+    this.pauseGuardUntil = Date.now() + 900;
+    if (s.phase !== 'paused') this.setSnap({ ...s, phase: 'paused' });
   }
 
   /** 停止播放并清空会话（不影响已下载文件） */
@@ -147,6 +223,9 @@ class OnlineAudioSession {
     this.pendingSeekSec = null;
     this.seekTarget = null;
     this.seekIssued = false;
+    this.pauseGuardUntil = 0;
+    this.remoteUriCache.clear();
+    this.prefetching.clear();
     this.items = [];
     this.snap = null;
     this.emit();
@@ -157,8 +236,7 @@ class OnlineAudioSession {
     if (!this.items.length) return;
     const nextIndex = this.index + 1;
     if (nextIndex >= this.items.length) {
-      const s = this.snap;
-      if (s) this.setSnap({ ...s, phase: 'ended', positionSec: s.durationSec });
+      this.finishPlayback();
       return;
     }
     void this.load(nextIndex);
@@ -189,21 +267,12 @@ class OnlineAudioSession {
     this.emit();
   }
 
-  /** 原生端：允许静音键下播放、切后台 / 锁屏继续播 */
+  /** 原生端：允许静音键下播放、切后台 / 锁屏继续播，并显式激活系统音频会话 */
   private async ensureAudioMode(): Promise<void> {
     if (Platform.OS === 'web' || this.audioModeReady) return;
-    try {
-      await setAudioModeAsync({
-        playsInSilentMode: true,
-        shouldPlayInBackground: true,
-        interruptionMode: 'doNotMix',
-        allowsRecording: false,
-        shouldRouteThroughEarpiece: false,
-      });
-      this.audioModeReady = true;
-    } catch {
-      // 配置失败仍尝试播放
-    }
+    installNativeAudioKeeper();
+    await ensureNativeAudioSession();
+    this.audioModeReady = true;
   }
 
   private ensurePlayer(): AudioPlayer {
@@ -215,6 +284,7 @@ class OnlineAudioSession {
       allowsExternalPlayback: false,
     });
     this.player = player;
+    this.applyPlayerRate();
     this.sub = player.addListener('playbackStatusUpdate', (status) => {
       this.onStatus(status);
     });
@@ -239,7 +309,16 @@ class OnlineAudioSession {
       this.setSnap({ ...s, phase: 'error', error: status.error });
       return;
     }
-    const phase: OnlinePhase = status.playing ? 'playing' : status.isLoaded ? 'paused' : s.phase;
+    // 暂停后很短时间内收到暂停前排队的 playing=true 回报时，保持暂停态不闪回；
+    // 超过保护窗口后若系统从锁屏 / 耳机线控恢复播放，则正常同步为播放态。
+    const holdPaused = s.phase === 'paused' && Date.now() < this.pauseGuardUntil;
+    const phase: OnlinePhase = holdPaused
+      ? 'paused'
+      : status.playing
+        ? 'playing'
+        : status.isLoaded
+          ? 'paused'
+          : s.phase;
     const nextDur =
       typeof status.duration === 'number' && status.duration > 0 ? status.duration : s.durationSec;
     // 「继续收听」：播放器 ready 后跳到上次听到的位置；跳转完成前界面/进度保持目标位置，避免闪回 0
@@ -274,8 +353,42 @@ class OnlineAudioSession {
       void this.load(nextIndex);
       return;
     }
+    this.finishPlayback();
+  }
+
+  private finishPlayback(): void {
     const s = this.snap;
     if (s) this.setSnap({ ...s, phase: 'ended', positionSec: s.durationSec });
+    try {
+      this.player?.clearLockScreenControls();
+    } catch {
+      // 忽略
+    }
+    this.lockScreenReady = false;
+  }
+
+  /** 预取下一集的播放地址与音频资源，避免后台播完一集切集时等待网络被系统挂起 */
+  private prefetchNext(index: number): void {
+    const next = this.items[index + 1];
+    if (!next) return;
+    const key = `${this.bookId}:${next.id}`;
+    if (this.prefetching.has(key)) return;
+    this.prefetching.add(key);
+    void (async () => {
+      try {
+        let uri = await getOfflineAudioUri(this.bookId, next);
+        if (!uri) uri = this.remoteUriCache.get(next.id) || null;
+        if (!uri) {
+          uri = await resolveAudioUrl(this.bookId, next);
+          if (uri) this.remoteUriCache.set(next.id, uri);
+        }
+        if (uri && this.items[index + 1]?.id === next.id) {
+          void preload({ uri }, { preferredForwardBufferDuration: 12 }).catch(() => {});
+        }
+      } catch {
+        // 预取失败不影响当前播放，真到下一集时再解析
+      }
+    })();
   }
 
   private activateLockScreen(player: AudioPlayer, item: OnlineAudioItem): void {
@@ -318,6 +431,7 @@ class OnlineAudioSession {
         : null;
     this.seekIssued = false;
     this.seekIssuedAt = 0;
+    this.pauseGuardUntil = 0;
     this.setSnap({
       bookId: this.bookId,
       bookTitle: this.bookTitle,
@@ -330,7 +444,9 @@ class OnlineAudioSession {
       positionSec: this.seekTarget ?? 0,
       durationSec: item.durationSec,
       offline: false,
+      rate: this.rate,
     });
+    this.prefetchNext(index);
 
     // 已下载到本机的优先播本地文件（离线可听）
     const local = await getOfflineAudioUri(this.bookId, item);
@@ -338,20 +454,24 @@ class OnlineAudioSession {
 
     let uri = local;
     if (!uri) {
-      try {
-        uri = await resolveAudioUrl(this.bookId, item);
-      } catch (e) {
-        const s = this.snap;
-        if (s) {
-          this.setSnap({
-            ...s,
-            phase: 'error',
-            error: e instanceof Error ? e.message : '这一集暂时无法播放，请稍后重试',
-          });
+      uri = this.remoteUriCache.get(item.id) || null;
+      if (!uri) {
+        try {
+          uri = await resolveAudioUrl(this.bookId, item);
+          if (uri) this.remoteUriCache.set(item.id, uri);
+        } catch (e) {
+          const s = this.snap;
+          if (s) {
+            this.setSnap({
+              ...s,
+              phase: 'error',
+              error: e instanceof Error ? e.message : '这一集暂时无法播放，请稍后重试',
+            });
+          }
+          return;
         }
-        return;
+        if (token !== this.token) return;
       }
-      if (token !== this.token) return;
     }
     if (!uri) {
       const s = this.snap;
@@ -364,6 +484,9 @@ class OnlineAudioSession {
 
     const player = this.ensurePlayer();
     try {
+      // 先挂系统锁屏 / 控制中心媒体会话，再起播：切后台时系统立刻识别为音频播放应用
+      this.activateLockScreen(player, item);
+      this.applyPlayerRate();
       player.replace({ uri });
       player.play();
     } catch (e) {
@@ -379,7 +502,6 @@ class OnlineAudioSession {
     }
     const s = this.snap;
     if (s) this.setSnap({ ...s, offline: !!local });
-    this.activateLockScreen(player, item);
   }
 }
 

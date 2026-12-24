@@ -3,7 +3,7 @@ import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useStore } from '../store';
 import { useShelfVariant } from '../shelfVariant';
-import { useIsDesktop, SIDEBAR_W } from '../layout';
+import { useIsDesktop, SIDEBAR_W, DESK_MAX_W } from '../layout';
 import { MAX_WIDTH } from '../theme';
 import { fetchNovelList, type NovelAudioChapter, type NovelAudioNovel } from '../api/novelAudio';
 import { onlineAudioSession, type OnlineAudioSnapshot } from '../audio/onlineSession';
@@ -80,6 +80,9 @@ export type ListenUIProps = {
   onToggleDownloadAll: () => void;
 
   snap: OnlineAudioSnapshot | null;
+  /** 在线音频整体播放倍速（0.5×–2.0×） */
+  onlineRate: number;
+  onOnlineRateChange: (rate: number) => void;
   onMiniToggle: () => void;
   onMiniNext: () => void;
   onMiniStop: () => void;
@@ -98,7 +101,7 @@ export function ListenScreen() {
   const { width } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const desktop = useIsDesktop();
-  const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, 1120) : Math.min(width, MAX_WIDTH);
+  const layoutWidth = desktop ? Math.min(width - SIDEBAR_W, DESK_MAX_W) : Math.min(width, MAX_WIDTH);
   const editorial = useShelfVariant() === 'editorial';
 
   /* ---------- 书目列表 ---------- */
@@ -162,6 +165,11 @@ export function ListenScreen() {
     onlineAudioSession.subscribe,
     onlineAudioSession.getSnapshot,
     onlineAudioSession.getSnapshot
+  );
+  const onlineRate = useSyncExternalStore(
+    onlineAudioSession.subscribe,
+    onlineAudioSession.getRate,
+    onlineAudioSession.getRate
   );
 
   /* ---------- 章节缓存 + 章节页状态 ---------- */
@@ -520,6 +528,8 @@ export function ListenScreen() {
     onDeleteDownload: (novel, chapter) => void handleDeleteDownload(novel, chapter),
     onToggleDownloadAll: () => void handleToggleDownloadAll(),
     snap,
+    onlineRate,
+    onOnlineRateChange: (rate) => onlineAudioSession.setRate(rate),
     onMiniToggle: handleMiniToggle,
     onMiniNext: handleMiniNext,
     onMiniStop: handleMiniStop,

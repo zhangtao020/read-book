@@ -14,7 +14,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Atmosphere } from '../components/Atmosphere';
 import { GlassPanel } from '../components/Glass';
 import { Icon } from '../components/Icon';
-import { colors, fonts, radius, tabular } from '../theme';
+import { fonts, radius, tabular, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { useStore } from '../store';
 import { useIsDesktop } from '../layout';
 
@@ -22,6 +23,7 @@ type Mode = 'login' | 'register';
 
 /** 账号门禁：未登录时展示，登录 / 注册成功后由 App 切换到书架 */
 export function AuthScreen() {
+  const { colors, styles } = useThemed();
   const { login, register, showToast } = useStore();
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
@@ -283,7 +285,14 @@ const SERIF = Platform.select({
   default: 'serif',
 }) as string;
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   content: { flexGrow: 1, paddingHorizontal: 20, justifyContent: 'center' },
   contentDesk: { paddingHorizontal: 40 },
@@ -360,8 +369,8 @@ const styles = StyleSheet.create({
     fontFamily: fonts.sans,
     fontSize: 13,
     lineHeight: 18,
-    color: '#B3402D',
-    backgroundColor: 'rgba(179,64,45,0.08)',
+    color: colors.error,
+    backgroundColor: colors.error + '16',
     borderRadius: 8,
     paddingHorizontal: 10,
     paddingVertical: 7,

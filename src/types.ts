@@ -50,7 +50,7 @@ export type Chapter = {
 
 export type TabKey = 'shelf' | 'listen' | 'search' | 'me';
 
-/** 阅读主题：原纸 / 米黄 / 护眼豆沙绿 / 夜间（墨水屏为独立全局模式） */
+/** 阅读主题：原纸 / 米黄 / 护眼豆沙绿 / （深夜、墨水屏为全局 displayMode，night 仅作全局深夜模式的阅读纸色） */
 export type ReaderThemeKey = 'paper' | 'sepia' | 'eye' | 'ink' | 'night';
 
 /** 翻页方式：滑动 / 覆盖 / 淡入 / 无动画 / 上下滚动 */
@@ -59,13 +59,18 @@ export type TurnMode = 'slide' | 'curl' | 'cover' | 'fade' | 'none' | 'scroll';
 /** 书架首页样式：按本地日期自动轮换 / 手动固定经典版 / 手动固定编辑式新版 */
 export type ShelfStyle = 'auto' | 'classic' | 'editorial';
 
+/** 全局显示模式：日间 / 深夜（暖夜低对比）/ 墨水屏（灰阶电纸） */
+export type DisplayMode = 'day' | 'night' | 'ink';
+
 export type ReaderPrefs = {
   fontSize: number;
   /** 行间距倍数：行高 = 字号 × lineSpacing（1.4–2.8，默认 1.6） */
   lineSpacing: number;
-  /** 阅读主题（原纸 / 米黄 / 护眼绿 / 夜间；旧数据 ink 会迁移到 inkMode） */
+  /** 阅读主题（原纸 / 米黄 / 护眼绿；深夜与墨水屏由全局 displayMode 决定） */
   theme: ReaderThemeKey;
-  /** 全局墨水屏模式：整个应用切换为颗粒纸面 + 灰阶墨色 */
+  /** 全局显示模式：日间 / 深夜 / 墨水屏（整个应用生效） */
+  displayMode: DisplayMode;
+  /** 旧字段：等价于 displayMode === 'ink'，保留用于兼容旧数据与旧调用 */
   inkMode: boolean;
   /** 章节翻页过渡方式，默认滑动 */
   turn: TurnMode;

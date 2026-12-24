@@ -4,7 +4,8 @@ import { Sheet } from './Sheet';
 import { Icon } from './Icon';
 import { useStore } from '../store';
 import { cleanUserBookTitle } from '../books/title';
-import { colors, fonts, radius } from '../theme';
+import { fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import type { Book } from '../types';
 
 type Props = {
@@ -14,6 +15,7 @@ type Props = {
 
 /** 修改书名弹层：只改展示名，正文、阅读进度与书源 id 保持不变 */
 export function RenameBookSheet({ book, onClose }: Props) {
+  const { colors, styles } = useThemed();
   const { renameBook, showToast } = useStore();
   /** 关闭动画期间 book 已置空，用快照保留面板内容避免闪空 */
   const [shown, setShown] = useState<Book | null>(book);
@@ -138,7 +140,14 @@ export function RenameBookSheet({ book, onClose }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { paddingHorizontal: 20, paddingTop: 16, gap: 10 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headIcon: {

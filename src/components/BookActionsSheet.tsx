@@ -4,7 +4,8 @@ import { Sheet } from './Sheet';
 import { Icon } from './Icon';
 import { useStore } from '../store';
 import { cleanUserBookTitle } from '../books/title';
-import { colors, fonts, radius } from '../theme';
+import { fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import type { Book } from '../types';
 
 export type BookActionStep = 'menu' | 'rename' | 'delete';
@@ -21,6 +22,7 @@ type Props = {
  * 删除确认页和改名输入都收在同一个 Sheet 里，避免叠两个 Modal 在 iOS 上冲突。
  */
 export function BookActionsSheet({ book, onClose, initialStep = 'menu' }: Props) {
+  const { colors, styles } = useThemed();
   const { renameBook, deleteBook, showToast } = useStore();
   /** 关闭动画期间 book 已置空，用快照保留面板内容避免闪空 */
   const [shown, setShown] = useState<Book | null>(book);
@@ -286,7 +288,14 @@ export function BookActionsSheet({ book, onClose, initialStep = 'menu' }: Props)
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: { paddingHorizontal: 20, paddingTop: 16, gap: 10 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   headIcon: {

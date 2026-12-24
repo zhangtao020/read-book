@@ -4,14 +4,14 @@ import { readerThemes, fonts, radius } from '../theme';
 import type { ReaderThemeKey } from '../types';
 import { Icon } from './Icon';
 
-const ORDER: ReaderThemeKey[] = ['paper', 'sepia', 'eye', 'night'];
+const ORDER: ReaderThemeKey[] = ['paper', 'sepia', 'eye'];
 
 const DESC: Record<ReaderThemeKey, string> = {
   paper: '暖白纸面 · 清爽默认',
   sepia: '偏黄纸张 · 经典书页',
   eye: '豆沙绿底 · 低蓝光',
   ink: '全局墨水屏模式（在「显示模式」中独立开关）',
-  night: '深色背景 · 暗光不刺眼',
+  night: '全局深夜模式（在「我的 · 显示模式」中切换）',
 };
 
 type Props = {

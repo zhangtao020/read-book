@@ -14,7 +14,9 @@ import { Icon } from '../components/Icon';
 import { Rise, usePressScale } from '../motion';
 import { useShiftyNumber } from '../anim/useShiftyNumber';
 import { fonts, shelfSpace, tabular } from '../theme';
-import { editorialColors as ED } from '../editorialTheme';
+import { DESK_MAX_W, DESK_PAD_X } from '../layout';
+import type { EditorialPalette } from '../editorialTheme';
+import { useEditorial } from '../display';
 import { downloadStageText } from '../books/downloadStatus';
 import type { DownloadProgress } from '../books/download';
 import type { Book, Folder } from '../types';
@@ -56,6 +58,12 @@ const HAIR = 1;
  * 一册摊开的旧书 / 馆藏书目卡：纸面、衬线铅字、唯一朱砂印。
  * 只负责展示与点击回调；数据、文件夹弹层、下载与音频浮标仍由 ShelfScreen 管。
  */
+/** 连续阅读卡书名最多 11 个字，超出以省略号收尾，保持单行节奏 */
+function clipTitle(title: string): string {
+  const chars = Array.from(title);
+  return chars.length > 11 ? chars.slice(0, 11).join('') + '…' : title;
+}
+
 export function ShelfEditorial({
   shelf,
   folders,
@@ -85,19 +93,8 @@ export function ShelfEditorial({
   onDownload,
   onBookActions,
 }: Props) {
+  const { ED, styles } = useThemed();
   const [sortByTitle, setSortByTitle] = useState(false);
-
-  const folderNameByBook = useMemo(() => {
-    const map: Record<string, string> = {};
-    /* 只给未加锁文件夹里的书加归属签；加锁文件夹里的书仍由密码锁保护，不提前暴露 */
-    for (const f of folders) {
-      if (f.lock) continue;
-      for (const id of f.bookIds) {
-        if (!map[id]) map[id] = f.name;
-      }
-    }
-    return map;
-  }, [folders]);
 
   const books = useMemo(() => {
     const list = visibleBooks.slice();
@@ -105,28 +102,20 @@ export function ShelfEditorial({
     return list;
   }, [visibleBooks, sortByTitle]);
 
-  const cols = desktop ? (layoutWidth >= 1000 ? 5 : 4) : 3;
-  const pagePad = desktop ? 40 : 20;
+  const cols = desktop ? (layoutWidth >= 1120 ? 7 : 6) : 3;
+  const pagePad = desktop ? DESK_PAD_X : 20;
   const gap = desktop ? 16 : 14;
   const colW = Math.max(
     72,
     Math.floor((layoutWidth - pagePad * 2 - gap * (cols - 1)) / cols)
   );
 
-  const markerPos = useRef(new Animated.Value(0)).current;
   const shownPct = useShiftyNumber(pct, {
     duration: 720,
     from: 0,
-    onFrame: (v) => markerPos.setValue(v),
   });
-  const [trackW, setTrackW] = useState(0);
 
   const heroLabel = currentPending ? '下载' : started ? '接着读' : '开始读';
-  const progressLabel = started
-    ? current?.at
-      ? `读至 ${current.at}`
-      : '当前阅读进度'
-    : '尚未开始';
 
   const isEmptyShelf = shelf.length === 0;
 
@@ -144,20 +133,23 @@ export function ShelfEditorial({
         ]}
         showsVerticalScrollIndicator={false}
       >
-        {/* 卷首：书目刊头 */}
+        {/* 卷首：一行紧凑工具条（品牌 + 标题统计 + 操作），去掉叠两行的刊头 */}
         <Rise delay={40} distance={8} duration={380}>
-          <View style={styles.mastRow}>
-            <View style={styles.brand}>
+          <View style={styles.topRow}>
+            <View style={styles.topBrand}>
               <View style={styles.seal}>
                 <Text allowFontScaling={false} style={styles.sealTxt}>藏</Text>
               </View>
-              <Text style={styles.brandName}>藏卷</Text>
+              <View style={{ flex: 1, minWidth: 0 }}>
+                <Text style={[styles.topTitle, desktop && { fontSize: 26, lineHeight: 34, letterSpacing: 0.5 }]} accessibilityRole="header">
+                  我的书架
+                </Text>
+                <Text style={styles.topSub} numberOfLines={1}>
+                  {shelf.length} 本藏书 · {done} 本读完
+                </Text>
+              </View>
             </View>
             <View style={styles.mastActions}>
-              <View style={styles.syncDot}>
-                <View style={styles.syncDotMark} />
-                <Text style={styles.syncTxt}>{bridgeOk ? '已同步' : '本机保存'}</Text>
-              </View>
               {Platform.OS === 'web' && !fullscreen && !desktop ? (
                 <Pressable
                   style={({ pressed }) => [styles.iconBtn, pressed && styles.pressed]}
@@ -192,24 +184,7 @@ export function ShelfEditorial({
               </Pressable>
             </View>
           </View>
-
-          <View style={styles.mastTitle}>
-            <Text style={styles.mastH1} accessibilityRole="header">
-              我的书架
-            </Text>
-            <View style={styles.mastStats}>
-              <Text style={styles.mastStat}>
-                <Text style={styles.mastStatNum}>{shelf.length}</Text> 本藏书
-              </Text>
-              <Text style={styles.mastStat}>
-                <Text style={styles.mastStatNum}>{done}</Text> 本读完
-              </Text>
-            </View>
-          </View>
-          <View style={styles.ruleDouble}>
-            <View style={[styles.ruleLine, { top: 0, opacity: 0.72 }]} />
-            <View style={[styles.ruleLine, { top: 3, opacity: 0.24 }]} />
-          </View>
+          <View style={styles.topRule} />
         </Rise>
 
         {isEmptyShelf ? (
@@ -221,110 +196,56 @@ export function ShelfEditorial({
           />
         ) : (
           <>
-            {/* 卷首单篇：继续阅读，不用白卡 */}
+            {/* 继续阅读：一张紧凑的焦点卡，标题缩小、进度和入口并成一行 */}
             {current ? (
-              <>
-                <Rise delay={110} distance={8} duration={420} style={[styles.lead, desktop && styles.leadDesk]}>
-                  <Pressable
-                    style={({ pressed }) => [styles.leadCover, pressed && { opacity: 0.9, transform: [{ translateY: 1 }] }]}
-                    onPress={onOpenCurrent}
-                    accessibilityRole="button"
-                    accessibilityLabel={`继续阅读 ${current.title}`}
-                  >
-                    <Cover book={current} size="md" width={104} radius={2} />
-                  </Pressable>
+              <Rise delay={100} distance={8} duration={420} style={[styles.lead, desktop && styles.leadDesk]}>
+                <Pressable
+                  style={({ pressed }) => [styles.leadCard, pressed && styles.leadCardPressed]}
+                  onPress={onOpenCurrent}
+                  accessibilityRole="button"
+                  accessibilityLabel={`继续阅读 ${current.title}`}
+                >
+                  <View style={styles.leadCover}>
+                    <Cover book={current} size="sm" width={76} radius={2} />
+                  </View>
                   <View style={styles.leadBody}>
-                    <View style={styles.kicker}>
-                      <View style={styles.sealDot} />
-                      <Text style={styles.kickerTxt}>{started ? '继续阅读' : '从这本开始'}</Text>
+                    <View style={styles.leadTopRow}>
+                      <View style={styles.kicker}>
+                        <View style={styles.sealDot} />
+                        <Text style={styles.kickerTxt}>{started ? '继续阅读' : '从这本开始'}</Text>
+                      </View>
                     </View>
-                    <Pressable
-                      style={styles.leadMain}
-                      onPress={onOpenCurrent}
-                      accessibilityRole="button"
-                      accessibilityLabel={`继续阅读 ${current.title}`}
-                    >
-                      <Text style={styles.leadTitle} numberOfLines={2}>
-                        {current.title}
-                      </Text>
-                      <Text style={styles.leadSub} numberOfLines={1}>
-                        {current.author}
-                        {current.ext ? ` · ${current.ext.toUpperCase()}` : ''}
-                      </Text>
-                    </Pressable>
-                    <View style={styles.leadProgress}>
-                      <View style={styles.progressCopy}>
-                        <Text style={styles.progressLabel} numberOfLines={1}>
-                          {progressLabel}
-                        </Text>
+                    <Text style={styles.leadTitle} numberOfLines={1}>
+                      {clipTitle(current.title)}
+                    </Text>
+                    <Text style={styles.leadSub} numberOfLines={1}>
+                      {current.author}
+                      {current.at ? ` · ${current.at}` : current.ext ? ` · ${current.ext.toUpperCase()}` : ''}
+                    </Text>
+                    <View style={styles.leadBottomRow}>
+                      <View style={styles.pctPill}>
+                        <Text style={styles.pctLabel}>{started ? '已读' : '进度'}</Text>
                         <Text testID="hero-pct" style={styles.heroPct}>
                           {started ? `${Math.round(shownPct)}%` : '未读'}
                         </Text>
                       </View>
-                      <View
-                        style={styles.ruleTrack}
-                        onLayout={(e) => setTrackW(e.nativeEvent.layout.width)}
-                      >
-                        <View
-                          style={[
-                            styles.ruleFill,
-                            { width: `${started ? Math.max(3, shownPct) : 0}%` },
-                          ]}
-                        />
-                        <Animated.View
-                          pointerEvents="none"
-                          style={[
-                            styles.ruleTick,
-                            {
-                              opacity: started && trackW > 0 ? 1 : 0,
-                              transform: [
-                                {
-                                  translateX: markerPos.interpolate({
-                                    inputRange: [0, 100],
-                                    outputRange: [0, trackW],
-                                    extrapolate: 'clamp',
-                                  }),
-                                },
-                              ],
-                            },
-                          ]}
-                        />
+                      <View style={{ flex: 1 }} />
+                      <View style={styles.readBtn}>
+                        <Text style={styles.readBtnTxt}>{heroLabel}</Text>
+                        <Icon name="chevron" size={13} color={ED.onInk} strokeWidth={2} />
                       </View>
                     </View>
-                    <Pressable
-                      style={({ pressed }) => [styles.readBtn, pressed && styles.readBtnPressed]}
-                      onPress={onOpenCurrent}
-                      accessibilityRole="button"
-                      accessibilityLabel={`${heroLabel} ${current.title}`}
-                    >
-                      <Text style={styles.readBtnTxt}>{heroLabel}</Text>
-                      <Icon name="chevron" size={15} color={ED.paperHi} strokeWidth={2} />
-                    </Pressable>
                   </View>
-                </Rise>
-                <View style={[styles.sectionCut, desktop && styles.sectionCutDesk]} />
-              </>
+                </Pressable>
+              </Rise>
             ) : null}
 
-            {/* 书架分类：横向索引卡 */}
-            <Rise delay={170} distance={8} duration={420}>
-              <View
-                style={[
-                  styles.secHead,
-                  current && styles.secHeadFirst,
-                  desktop && styles.secHeadDesk,
-                  desktop && current && styles.secHeadFirstDesk,
-                ]}
-              >
-                <Text style={styles.secTitle}>书架分类</Text>
-                <Pressable
-                  style={({ pressed }) => [styles.textLink, pressed && styles.pressed]}
-                  onPress={onNewFolder}
-                  accessibilityRole="button"
-                  accessibilityLabel="新建文件夹"
-                >
-                  <Text style={styles.textLinkTxt}>新建文件夹</Text>
-                </Pressable>
+            {/* 文件夹：横向索引卡；新建入口就是末尾那张虚线卡，不再重复放标题链接 */}
+            <Rise delay={160} distance={8} duration={420}>
+              <View style={[styles.secHead, desktop && styles.secHeadDesk]}>
+                <Text style={styles.secTitle}>
+                  文件夹 <Text style={styles.secCount}>{folders.length}</Text>
+                </Text>
               </View>
 
               <ScrollView
@@ -385,11 +306,11 @@ export function ShelfEditorial({
               ) : null}
             </Rise>
 
-            {/* 全部藏书：三列书墙直接长在纸面上 */}
-            <Rise delay={220} distance={8} duration={420}>
+            {/* 未归档藏书：只展示不在任何文件夹里的书 */}
+            <Rise delay={210} distance={8} duration={420}>
               <View style={[styles.secHead, desktop && styles.secHeadDesk]}>
                 <Text style={styles.secTitle}>
-                  全部藏书 <Text style={styles.secCount}>{books.length}</Text>
+                  未归档 <Text style={styles.secCount}>{books.length}</Text>
                 </Text>
                 {books.length > 1 ? (
                   <Pressable
@@ -424,7 +345,6 @@ export function ShelfEditorial({
                         width={colW}
                         index={i}
                         desktop={desktop}
-                        folderName={folderNameByBook[b.id]}
                         pendingDownload={localReady[b.id] === false}
                         busy={busy}
                         busyLabel={busyLabel}
@@ -463,6 +383,7 @@ function EditorialEmpty({
   onImport: () => void;
   onSearch: () => void;
 }) {
+  const { ED, styles } = useThemed();
   return (
     <Rise delay={140} distance={8} duration={420}>
       <View style={styles.emptyPanel}>
@@ -507,7 +428,6 @@ function EditorialBook({
   width,
   index,
   desktop,
-  folderName,
   pendingDownload,
   busy,
   busyLabel,
@@ -519,7 +439,6 @@ function EditorialBook({
   width: number;
   index: number;
   desktop: boolean;
-  folderName?: string;
   pendingDownload: boolean;
   busy: boolean;
   busyLabel?: string;
@@ -527,6 +446,7 @@ function EditorialBook({
   onDownload: () => void;
   onActions: () => void;
 }) {
+  const { ED, styles } = useThemed();
   const { scale, onPressIn, onPressOut } = usePressScale(0.985);
   const p = Math.max(0, Math.min(100, book.progress ?? 0));
   const unread = p <= 0;
@@ -551,13 +471,6 @@ function EditorialBook({
           >
             <View style={styles.coverWrap}>
               <Cover book={book} size={desktop ? 'md' : 'sm'} width={width} radius={2} />
-              {folderName ? (
-                <View style={[styles.folderTag, { maxWidth: Math.max(44, width - 16) }]}>
-                  <Text style={styles.folderTagTxt} numberOfLines={1}>
-                    {folderName}
-                  </Text>
-                </View>
-              ) : null}
             </View>
           </Pressable>
           {showDownload ? (
@@ -598,7 +511,7 @@ function EditorialBook({
           <View style={styles.bookFoot}>
             {pendingDownload ? (
               <View style={styles.pending}>
-                <Icon name="download" size={12} color={ED.seal} strokeWidth={1.8} />
+                <Icon name="download" size={12} color={ED.sealMark} strokeWidth={1.8} />
                 <Text style={styles.pendingTxt}>未下载</Text>
               </View>
             ) : (
@@ -620,9 +533,9 @@ function EditorialBook({
 
 const cardShadow: object =
   Platform.OS === 'web'
-    ? ({ boxShadow: '0 1px 0 rgba(27,26,23,0.05), 0 8px 14px -12px rgba(27,26,23,0.28)' } as object)
+    ? ({ boxShadow: '0 1px 0 rgba(0,0,0,0.05), 0 8px 14px -12px rgba(0,0,0,0.28)' } as object)
     : {
-        shadowColor: ED.ink,
+        shadowColor: '#000000',
         shadowOpacity: 0.12,
         shadowRadius: 8,
         shadowOffset: { width: 0, height: 4 },
@@ -631,37 +544,44 @@ const cardShadow: object =
 
 const dlShadow: object =
   Platform.OS === 'web'
-    ? ({ boxShadow: '0 2px 6px rgba(27,26,23,0.16)' } as object)
+    ? ({ boxShadow: '0 2px 6px rgba(0,0,0,0.16)' } as object)
     : {
-        shadowColor: ED.ink,
+        shadowColor: '#000000',
         shadowOpacity: 0.16,
         shadowRadius: 4,
         shadowOffset: { width: 0, height: 2 },
         elevation: 3,
       };
 
-const styles = StyleSheet.create({
+/** 主题化样式：纸质书色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const ED = useEditorial();
+  const styles = React.useMemo(() => makeStyles(ED), [ED]);
+  return { ED, styles };
+}
+
+const makeStyles = (ED: EditorialPalette) => StyleSheet.create({
   root: { flex: 1, backgroundColor: ED.paper },
   /* 顶部不再叠渐变洗色：状态栏与整页必须同为 ED.paper，否则 iPhone 独立模式顶部会留一道色差断层 */
   content: { paddingHorizontal: 20 },
   contentDesk: {
     width: '100%',
-    maxWidth: 1120,
+    maxWidth: DESK_MAX_W,
     alignSelf: 'center',
-    paddingHorizontal: 40,
+    paddingHorizontal: DESK_PAD_X,
   },
   pressed: { opacity: 0.72 },
-  mastRow: {
+  topRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    minHeight: 32,
     gap: 10,
+    minHeight: 40,
   },
-  brand: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  topBrand: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: 9 },
   seal: {
-    width: 22,
-    height: 22,
+    width: 26,
+    height: 26,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: ED.seal,
@@ -669,35 +589,40 @@ const styles = StyleSheet.create({
   },
   sealTxt: {
     fontFamily: fonts.serif,
-    fontSize: 13,
-    lineHeight: 22,
+    fontSize: 15,
+    lineHeight: 26,
     fontWeight: '700',
-    color: ED.paperHi,
+    color: ED.onSeal,
     includeFontPadding: false,
   },
-  brandName: {
+  topTitle: {
     fontFamily: fonts.serif,
-    fontSize: 13.5,
-    lineHeight: 18,
-    fontWeight: '600',
-    letterSpacing: 1.8,
+    fontSize: 21,
+    lineHeight: 26,
+    fontWeight: '700',
+    letterSpacing: 0.2,
     color: ED.ink,
   },
-  mastActions: { flexDirection: 'row', alignItems: 'center', gap: 4, flexShrink: 0 },
-  syncDot: { flexDirection: 'row', alignItems: 'center', gap: 5, marginRight: 2 },
-  syncDotMark: { width: 4, height: 4, borderRadius: 2, backgroundColor: ED.ink3, opacity: 0.7 },
-  syncTxt: { fontFamily: fonts.sans, fontSize: 11, lineHeight: 15, letterSpacing: 0.4, color: ED.ink3 },
+  topSub: {
+    fontFamily: fonts.sans,
+    fontSize: 11,
+    lineHeight: 15,
+    color: ED.ink2,
+    marginTop: 1,
+    ...tabular,
+  },
+  mastActions: { flexDirection: 'row', alignItems: 'center', gap: 2, flexShrink: 0 },
   iconBtn: {
-    width: 38,
-    height: 38,
-    borderRadius: 19,
+    width: 36,
+    height: 36,
+    borderRadius: 18,
     alignItems: 'center',
     justifyContent: 'center',
   },
   importBtn: {
     height: 36,
-    paddingLeft: 8,
-    paddingRight: 4,
+    paddingLeft: 6,
+    paddingRight: 2,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 5,
@@ -712,158 +637,112 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: ED.ink,
   },
-  mastTitle: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    justifyContent: 'space-between',
-    gap: 16,
-    marginTop: 7,
-  },
-  mastH1: {
-    fontFamily: fonts.serif,
-    fontSize: 34,
-    lineHeight: 39,
-    fontWeight: '700',
-    letterSpacing: 0.2,
-    color: ED.ink,
-  },
-  mastStats: {
-    flexDirection: 'row',
-    gap: 14,
-    paddingBottom: 5,
-    flexShrink: 0,
-  },
-  mastStat: {
-    fontFamily: fonts.sans,
-    fontSize: 11.5,
-    lineHeight: 16,
-    color: ED.ink2,
-  },
-  mastStatNum: {
-    fontFamily: fonts.serif,
-    fontSize: 15,
-    lineHeight: 18,
-    fontWeight: '700',
-    color: ED.ink,
-  },
-  ruleDouble: { height: 5, marginTop: 12, position: 'relative' },
-  ruleLine: { position: 'absolute', left: 0, right: 0, height: 1, backgroundColor: ED.ink },
+  topRule: { height: 1, backgroundColor: ED.ink, opacity: 0.72, marginTop: 12 },
 
-  lead: {
+  lead: { marginTop: 14 },
+  leadDesk: { marginTop: 18 },
+  leadCard: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: 18,
-    marginTop: shelfSpace.module,
+    alignItems: 'center',
+    gap: 14,
+    padding: 12,
+    backgroundColor: ED.paperHi,
+    borderWidth: 1,
+    borderColor: ED.hair,
+    borderTopWidth: 2,
+    borderTopColor: ED.sealMark,
+    borderRadius: 1,
   },
-  leadDesk: { maxWidth: 760, marginTop: shelfSpace.moduleDesk },
-  leadCover: {
-    width: 104,
-    marginTop: 4,
-    borderRadius: 2,
-  },
+  leadCardPressed: { opacity: 0.86, transform: [{ translateY: 1 }] },
+  leadCover: { width: 76 },
   leadBody: { flex: 1, minWidth: 0 },
-  kicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  sealDot: { width: 5, height: 5, backgroundColor: ED.seal },
-  kickerTxt: {
-    fontFamily: fonts.sans,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: '600',
-    letterSpacing: 1.5,
-    color: ED.ink2,
-  },
-  leadMain: { marginTop: 7 },
-  leadTitle: {
-    fontFamily: fonts.serif,
-    fontSize: 24,
-    lineHeight: 32,
-    fontWeight: '700',
-    letterSpacing: 0.1,
-    color: ED.ink,
-  },
-  leadSub: {
-    fontFamily: fonts.sans,
-    fontSize: 12.5,
-    lineHeight: 18,
-    letterSpacing: 0.1,
-    color: ED.ink2,
-    marginTop: 6,
-  },
-  leadProgress: { marginTop: 10 },
-  progressCopy: {
+  leadTopRow: {
     flexDirection: 'row',
-    alignItems: 'baseline',
+    alignItems: 'center',
     justifyContent: 'space-between',
     gap: 8,
   },
-  progressLabel: {
-    flex: 1,
+  kicker: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  sealDot: { width: 5, height: 5, backgroundColor: ED.sealMark },
+  kickerTxt: {
     fontFamily: fonts.sans,
     fontSize: 11.5,
     lineHeight: 16,
+    fontWeight: '600',
+    letterSpacing: 0.4,
+    color: ED.ink2,
+  },
+  /* 百分比重做：小号「已读」标签 + 衬线数字，装进印泥淡底的小签里，替代不可操作的进度条 */
+  pctPill: {
+    height: 24,
+    paddingHorizontal: 8,
+    flexDirection: 'row',
+    alignItems: 'baseline',
+    gap: 4,
+    backgroundColor: ED.sealSoft,
+    borderRadius: 2,
+  },
+  pctLabel: {
+    fontFamily: fonts.sans,
+    fontSize: 10.5,
+    lineHeight: 24,
+    fontWeight: '500',
+    letterSpacing: 0.3,
     color: ED.ink2,
   },
   heroPct: {
-    minWidth: 48,
-    textAlign: 'right',
     fontFamily: fonts.serif,
-    fontSize: 22,
-    lineHeight: 26,
+    fontSize: 13.5,
+    lineHeight: 24,
     fontWeight: '700',
-    color: ED.seal,
+    color: ED.sealMark,
     ...tabular,
   },
-  ruleTrack: {
-    height: 2,
-    backgroundColor: ED.hair,
-    marginTop: 7,
-    position: 'relative',
-    overflow: 'visible',
+  leadTitle: {
+    fontFamily: fonts.serif,
+    fontSize: 15.5,
+    lineHeight: 22,
+    fontWeight: '700',
+    letterSpacing: 0.1,
+    color: ED.ink,
+    marginTop: 4,
   },
-  ruleFill: { height: 2, backgroundColor: ED.seal },
-  ruleTick: {
-    position: 'absolute',
-    top: -3,
-    left: 0,
-    width: 1,
-    height: 8,
-    backgroundColor: ED.seal,
+  leadSub: {
+    fontFamily: fonts.sans,
+    fontSize: 12,
+    lineHeight: 17,
+    letterSpacing: 0.1,
+    color: ED.ink2,
+    marginTop: 3,
   },
+  leadBottomRow: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 10 },
   readBtn: {
-    marginTop: 11,
-    alignSelf: 'flex-start',
-    height: 38,
-    paddingLeft: 16,
-    paddingRight: 15,
+    height: 32,
+    paddingLeft: 12,
+    paddingRight: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 9,
+    gap: 4,
     backgroundColor: ED.ink,
     borderRadius: 2,
   },
-  readBtnPressed: { opacity: 0.85, transform: [{ scale: 0.985 }] },
   readBtnTxt: {
     fontFamily: fonts.sans,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: 12.5,
+    lineHeight: 17,
     fontWeight: '600',
-    letterSpacing: 0.78,
-    color: ED.paperHi,
+    letterSpacing: 0.3,
+    color: ED.onInk,
   },
-  /* 分隔线与两侧留白合计等于统一模块间距：手机 8+1+7=16，桌面 14+1+13=28 */
-  sectionCut: { height: 1, backgroundColor: ED.hairStrong, marginTop: 8, opacity: 0.75 },
-  sectionCutDesk: { marginTop: 14 },
 
   secHead: {
     flexDirection: 'row',
     alignItems: 'baseline',
     justifyContent: 'space-between',
     gap: 12,
-    marginTop: shelfSpace.module,
+    marginTop: 20,
   },
-  secHeadFirst: { marginTop: 7 },
-  secHeadDesk: { marginTop: shelfSpace.moduleDesk },
-  secHeadFirstDesk: { marginTop: 13 },
+  secHeadDesk: { marginTop: 24 },
   secTitle: {
     fontFamily: fonts.serif,
     fontSize: 16,
@@ -995,7 +874,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: 'rgba(248,245,236,0.92)',
     borderWidth: 1,
-    borderColor: 'rgba(27,26,23,0.18)',
+    borderColor: 'rgba(0,0,0,0.18)',
     ...(dlShadow as object),
   },
   coverDlBtnBusy: { opacity: 0.95, backgroundColor: ED.paperHi },
@@ -1019,7 +898,7 @@ const styles = StyleSheet.create({
     backgroundColor: ED.hair,
     overflow: 'hidden',
   },
-  miniRuleFill: { height: 1, backgroundColor: ED.seal },
+  miniRuleFill: { height: 1, backgroundColor: ED.sealMark },
   bookPct: {
     minWidth: 34,
     textAlign: 'right',
@@ -1035,7 +914,7 @@ const styles = StyleSheet.create({
     fontFamily: fonts.sans,
     fontSize: 10.5,
     lineHeight: 15,
-    color: ED.seal,
+    color: ED.sealMark,
   },
 
   emptyPanel: {
@@ -1063,7 +942,7 @@ const styles = StyleSheet.create({
     fontSize: 20,
     lineHeight: 36,
     fontWeight: '700',
-    color: ED.paperHi,
+    color: ED.onSeal,
     includeFontPadding: false,
   },
   emptyTitle: {
@@ -1097,7 +976,7 @@ const styles = StyleSheet.create({
     fontSize: 13,
     lineHeight: 18,
     fontWeight: '600',
-    color: ED.paperHi,
+    color: ED.onInk,
   },
   emptyOutline: {
     height: 42,

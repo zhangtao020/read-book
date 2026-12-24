@@ -13,7 +13,8 @@ import {
   View,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, fonts, glassShadow, radius, tabular } from '../theme';
+import { fonts, radius, tabular, type Palette } from '../theme';
+import { useDisplayMode, useEditorial, usePalette } from '../display';
 import type { Book, Folder } from '../types';
 import { folderPasswordValid } from '../folderLock';
 import { cleanUserBookTitle } from '../books/title';
@@ -24,11 +25,14 @@ import { useIsDesktop } from '../layout';
 import { useStore } from '../store';
 import { INK_PAPER, useInkMode } from '../ink';
 import { InkGrain } from '../components/InkGrain';
+import { useShelfVariant } from '../shelfVariant';
 
 type Props = {
   visible: boolean;
   folder: Folder | null;
   books: Book[];
+  /** 全部文件夹：添加书籍时排除已归入其他文件夹的书 */
+  folders?: Folder[];
   onClose: () => void;
   onAddBooks: (folderId: string, bookIds: string[]) => void;
   onRemoveBook: (folderId: string, bookId: string) => void;
@@ -53,6 +57,7 @@ export function FolderScreen({
   visible,
   folder,
   books,
+  folders = [],
   onClose,
   onAddBooks,
   onRemoveBook,
@@ -64,6 +69,7 @@ export function FolderScreen({
   onRequestDeleteBook,
   busyBookId,
 }: Props) {
+  const { colors, styles } = useThemed();
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const isIOS = Platform.OS === 'ios';
@@ -77,9 +83,12 @@ export function FolderScreen({
   const [password, setPassword] = useState('');
   const [password2, setPassword2] = useState('');
   const [pwdError, setPwdError] = useState('');
+  const [pwdFocus, setPwdFocus] = useState<0 | 1 | 2>(0);
   const [kb, setKb] = useState(0);
   /** 页内改名：不关闭文件夹、不跳回书架，避免已加锁文件夹需要再次输密码 */
   const [renameTarget, setRenameTarget] = useState<Book | null>(null);
+  /** 页内操作菜单：文件夹设置 / 单本书的更多操作 */
+  const [menu, setMenu] = useState<{ kind: 'folder' } | { kind: 'book'; book: Book } | null>(null);
   const [renameTitle, setRenameTitle] = useState('');
   const [renameError, setRenameError] = useState('');
   const [renameFocused, setRenameFocused] = useState(false);
@@ -103,6 +112,7 @@ export function FolderScreen({
 
   const openRename = (book: Book) => {
     if (renameFocusTimer.current) clearTimeout(renameFocusTimer.current);
+    setMenu(null);
     setRenameTarget(book);
     setRenameTitle(book.title);
     setRenameError('');
@@ -138,7 +148,9 @@ export function FolderScreen({
       setPassword('');
       setPassword2('');
       setPwdError('');
+      setPwdFocus(0);
       setKb(0);
+      setMenu(null);
       if (renameFocusTimer.current) clearTimeout(renameFocusTimer.current);
       setRenameTarget(null);
       setRenameTitle('');
@@ -203,12 +215,22 @@ export function FolderScreen({
     () => (data ? data.bookIds.map((id) => books.find((b) => b.id === id)).filter((b): b is Book => !!b) : []),
     [data, books],
   );
+  const otherFolderBookIds = useMemo(
+    () => new Set(folders.filter((f) => f.id !== data?.id).flatMap((f) => f.bookIds)),
+    [folders, data?.id],
+  );
   const candidates = useMemo(
-    () => (data ? books.filter((b) => !data.bookIds.includes(b.id)) : []),
-    [data, books],
+    () => (data ? books.filter((b) => !data.bookIds.includes(b.id) && !otherFolderBookIds.has(b.id)) : []),
+    [data, books, otherFolderBookIds],
   );
 
   if (!data || !mounted) return null;
+
+  const folderCount = folderBooks.length;
+  const avgPct = folderCount
+    ? Math.round(folderBooks.reduce((s, b) => s + (b.progress ?? 0), 0) / folderCount)
+    : 0;
+  const coverStack = folderBooks.slice(0, 3);
 
   const toggle = (id: string) => {
     setSelected((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
@@ -231,11 +253,13 @@ export function FolderScreen({
   };
 
   const backToList = () => {
+    setMenu(null);
     setMode('list');
     setSelected([]);
     setPassword('');
     setPassword2('');
     setPwdError('');
+    setPwdFocus(0);
   };
 
   const confirmSavePassword = () => {
@@ -251,6 +275,7 @@ export function FolderScreen({
     setPassword('');
     setPassword2('');
     setPwdError('');
+    setPwdFocus(0);
     setMode('list');
   };
 
@@ -271,6 +296,10 @@ export function FolderScreen({
       closeRename();
       return;
     }
+    if (menu) {
+      setMenu(null);
+      return;
+    }
     if (mode !== 'list') {
       backToList();
       return;
@@ -278,8 +307,7 @@ export function FolderScreen({
     onCloseRef.current();
   };
 
-  const headerTitle = mode === 'add' ? '添加书籍' : mode === 'lock' ? (data.lock ? '修改密码' : '文件夹加锁') : data.name;
-  const headerEyebrow = mode === 'add' ? '选择书籍' : mode === 'lock' ? '访问保护' : '文件夹';
+  const viewTitle = mode === 'add' ? '添加书籍' : data.lock ? '修改密码' : '文件夹加锁';
 
   const deskOpacity = anim.interpolate({ inputRange: [0, 1], outputRange: [0, 1] });
   const deskScale = anim.interpolate({ inputRange: [0, 1], outputRange: [0.985, 1] });
@@ -298,9 +326,9 @@ export function FolderScreen({
             : { opacity: anim },
         ]}
       >
-        {/* 顶部导航栏 */}
-        <View style={[styles.topBar, { paddingTop: Math.max(insets.top, desktop ? 16 : 10) + (desktop ? 10 : 6) }]}>
-          <View style={[styles.topInner, desktop && styles.topInnerDesk]}>
+        {/* 顶部导航：列表态只留返回与设置，标题落在正文刊头；子视图显示页名 */}
+        <View style={[styles.topBar, { paddingTop: Math.max(insets.top, desktop ? 16 : 8) + (desktop ? 8 : 4) }]}>
+          <View style={[styles.topInner, desktop && styles.colDesk]}>
             <Pressable
               onPress={mode === 'list' ? onClose : backToList}
               style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
@@ -309,21 +337,23 @@ export function FolderScreen({
             >
               <Icon name="back" size={19} color={colors.ink} strokeWidth={2} />
             </Pressable>
-            <View style={styles.topTitleWrap}>
-              <Text style={styles.topEyebrow}>{headerEyebrow}</Text>
-              <Text style={styles.topTitle} numberOfLines={1}>
-                {headerTitle}
-              </Text>
-            </View>
             {mode === 'list' ? (
-              data.lock ? (
-                <View style={styles.lockPill}>
-                  <Icon name="lock" size={12} color={colors.tint} strokeWidth={2} />
-                  <Text style={styles.lockPillTxt}>已加锁</Text>
-                </View>
-              ) : (
-                <View style={styles.topSpacer} />
-              )
+              <View style={{ flex: 1 }} />
+            ) : (
+              <Text style={styles.navTitle} numberOfLines={1}>
+                {viewTitle}
+              </Text>
+            )}
+            {mode === 'list' ? (
+              <Pressable
+                testID="folder-more"
+                onPress={() => setMenu({ kind: 'folder' })}
+                style={({ pressed }) => [styles.navBtn, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="文件夹设置"
+              >
+                <Icon name="more" size={19} color={colors.ink} strokeWidth={2} />
+              </Pressable>
             ) : (
               <View style={styles.topSpacer} />
             )}
@@ -340,97 +370,80 @@ export function FolderScreen({
         >
           {mode === 'list' ? (
             <>
-              {/* 文件夹概览 + 主操作 */}
-              <View style={styles.hero}>
-                <View style={styles.heroRow}>
-                  <View style={styles.heroIcon}>
-                    <Icon name="folder" size={25} color={colors.cream} strokeWidth={1.8} />
-                  </View>
-                  <View style={{ flex: 1, minWidth: 0 }}>
-                    <Text style={styles.heroTitle} numberOfLines={2}>
+              {/* 文件夹页头卡片：标签 + 刊名 + 统计 + 封面叠放 + 主操作 */}
+              <View style={styles.headCard}>
+                <View style={styles.headTop}>
+                  <View style={styles.headMain}>
+                    <View style={styles.kickerRow}>
+                      <View style={styles.kickerMark} />
+                      <Text style={styles.kickerTxt}>文件夹</Text>
+                      {data.lock ? (
+                        <View style={styles.lockChip}>
+                          <Icon name="lock" size={10} color={colors.tint} strokeWidth={2.2} />
+                          <Text style={styles.lockChipTxt}>已加锁</Text>
+                        </View>
+                      ) : null}
+                    </View>
+                    <Text style={styles.headTitle} numberOfLines={2}>
                       {data.name}
                     </Text>
-                    <Text style={styles.heroSub}>
-                      {`${folderBooks.length} 本书${data.lock ? ' · 已加锁' : ''}`}
+                    <Text style={[styles.headMeta, tabular]}>
+                      {folderCount} 本书 · {folderCount ? `平均已读 ${avgPct}%` : '等待添书'}
                     </Text>
                   </View>
+                  <View style={styles.headStack}>
+                    {coverStack.length ? (
+                      coverStack.map((b, idx) => (
+                        <View
+                          key={b.id}
+                          style={[
+                            styles.stackItem,
+                            idx > 0 && styles.stackItemOverlap,
+                            { zIndex: 10 - idx, transform: [{ rotate: idx === 0 ? '-7deg' : idx === 1 ? '0deg' : '7deg' }] },
+                          ]}
+                        >
+                          <Cover book={b} size="xs" width={40} style={{ width: 40, height: 57 }} />
+                        </View>
+                      ))
+                    ) : (
+                      <View style={styles.stackEmpty}>
+                        <Icon name="folder" size={22} color={colors.ink3} strokeWidth={1.8} />
+                      </View>
+                    )}
+                    {folderCount > 3 ? (
+                      <View style={styles.stackMore}>
+                        <Text style={styles.stackMoreTxt}>+{folderCount - 3}</Text>
+                      </View>
+                    ) : null}
+                  </View>
                 </View>
-                <View style={styles.heroActions}>
-                  <Pressable
-                    onPress={() => setMode('add')}
-                    style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="添加书籍"
-                  >
-                    <Icon name="plus" size={16} color={colors.cream} strokeWidth={2.2} />
-                    <Text style={styles.primaryTxt}>添加书籍</Text>
-                  </Pressable>
-                  <Pressable
-                    onPress={confirmDelete}
-                    style={({ pressed }) => [styles.dangerBtn, pressed && styles.pressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="删除文件夹"
-                  >
-                    <Icon name="trash" size={15} color={colors.error} />
-                    <Text style={styles.dangerTxt}>删除文件夹</Text>
-                  </Pressable>
-                </View>
+                <Pressable
+                  onPress={() => setMode('add')}
+                  style={({ pressed }) => [styles.primaryBtn, pressed && styles.pressed]}
+                  accessibilityRole="button"
+                  accessibilityLabel="添加书籍"
+                >
+                  <Icon name="plus" size={16} color={colors.cream} strokeWidth={2.2} />
+                  <Text style={styles.primaryTxt}>添加书籍</Text>
+                </Pressable>
               </View>
 
-              {/* 加锁管理 */}
-              <Pressable
-                testID="folder-lock-manage"
-                onPress={() => {
-                  setPassword('');
-                  setPassword2('');
-                  setPwdError('');
-                  setMode('lock');
-                }}
-                style={({ pressed }) => [
-                  styles.lockManageBtn,
-                  data.lock && styles.lockManageOn,
-                  pressed && styles.pressed,
-                ]}
-                accessibilityRole="button"
-                accessibilityLabel={data.lock ? '修改文件夹密码或取消加锁' : '给文件夹加锁'}
-              >
-                <View style={[styles.lockManageIcon, data.lock && styles.lockManageIconOn]}>
-                  <Icon name="lock" size={17} color={data.lock ? colors.tint : colors.ink2} />
-                </View>
-                <View style={{ flex: 1, minWidth: 0 }}>
-                  <Text style={styles.lockManageTitle}>{data.lock ? '文件夹已加锁' : '给文件夹加锁'}</Text>
-                  <Text style={styles.lockManageSub}>{data.lock ? '修改密码或取消加锁' : '打开前需要输入密码'}</Text>
-                </View>
-                <Icon name="chevron" size={16} color={colors.ink3} />
-              </Pressable>
-
-              {/* 书籍列表 */}
-              <View style={styles.sectionHead}>
-                <Text style={styles.sectionTitle}>文件夹内的书</Text>
-                <Text style={[styles.sectionCount, tabular]}>{folderBooks.length} 本</Text>
-              </View>
-
+              {/* 书籍列表：每行只留一个「⋯」，改名/下载/移出/删除收进菜单 */}
               {folderBooks.length === 0 ? (
                 <View style={styles.empty}>
                   <View style={styles.emptyIcon}>
-                    <Icon name="folder" size={22} color={colors.ink3} strokeWidth={1.8} />
+                    <Icon name="folder" size={24} color={colors.ink3} strokeWidth={1.8} />
                   </View>
-                  <Text style={styles.emptyTitle}>文件夹还是空的</Text>
-                  <Text style={styles.emptySub}>点「添加书籍」，从书架里挑几本放进来</Text>
-                  <Pressable
-                    onPress={() => setMode('add')}
-                    style={({ pressed }) => [styles.emptyBtn, pressed && styles.pressed]}
-                    accessibilityRole="button"
-                    accessibilityLabel="添加书籍"
-                  >
-                    <Icon name="plus" size={15} color={colors.cream} strokeWidth={2.2} />
-                    <Text style={styles.emptyBtnTxt}>添加书籍</Text>
-                  </Pressable>
+                  <Text style={styles.emptyTitle}>文件夹里还没有书</Text>
+                  <Text style={styles.emptySub}>点上方「添加书籍」，从书架里挑几本放进来。</Text>
                 </View>
               ) : (
                 <View style={styles.list}>
-                  {folderBooks.map((b) => (
-                    <View key={b.id} style={[styles.row, desktop && styles.rowDesk]}>
+                  {folderBooks.map((b, idx) => (
+                    <View
+                      key={b.id}
+                      style={[styles.row, idx === folderBooks.length - 1 && styles.rowLast]}
+                    >
                       <Pressable
                         style={styles.rowMain}
                         onPress={() => {
@@ -440,7 +453,7 @@ export function FolderScreen({
                         accessibilityRole="button"
                         accessibilityLabel={`打开 ${b.title}`}
                       >
-                        <Cover book={b} size="xs" width={34} style={{ width: 34, height: 48 }} />
+                        <Cover book={b} size="xs" width={38} style={{ width: 38, height: 54 }} />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={styles.bookTitle} numberOfLines={1}>
                             {b.title}
@@ -450,61 +463,20 @@ export function FolderScreen({
                           </Text>
                         </View>
                       </Pressable>
-                      <View style={styles.rowActions}>
-                        <Pressable
-                          testID={`folder-rename-${b.id}`}
-                          onPress={() => openRename(b)}
-                          style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
-                          accessibilityRole="button"
-                          accessibilityLabel={`修改 ${b.title} 的书名`}
-                        >
-                          <Icon name="edit" size={15} color={colors.ink2} strokeWidth={2} />
-                        </Pressable>
-                        {onDownloadBook ? (
-                          <Pressable
-                            testID={`folder-download-${b.id}`}
-                            onPress={() => onDownloadBook(b)}
-                            disabled={busyBookId === b.id}
-                            style={({ pressed }) => [
-                              styles.rowBtn,
-                              busyBookId === b.id && { opacity: 0.55 },
-                              pressed && styles.pressed,
-                            ]}
-                            accessibilityRole="button"
-                            accessibilityLabel={`下载 ${b.title} 到本机`}
-                          >
-                            {busyBookId === b.id ? (
-                              <ActivityIndicator size="small" color={colors.tint} />
-                            ) : (
-                              <Icon name="download" size={15} color={colors.ink2} strokeWidth={2} />
-                            )}
-                          </Pressable>
-                        ) : null}
-                        <Pressable
-                          onPress={() => onRemoveBook(data.id, b.id)}
-                          style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
-                          accessibilityRole="button"
-                          accessibilityLabel={`从文件夹移出${b.title}`}
-                        >
-                          <Icon name="minus" size={16} color={colors.ink2} />
-                        </Pressable>
-                        {onRequestDeleteBook ? (
-                          <Pressable
-                            testID={`folder-delete-${b.id}`}
-                            onPress={() => onRequestDeleteBook(b)}
-                            style={({ pressed }) => [styles.rowBtn, pressed && styles.pressed]}
-                            accessibilityRole="button"
-                            accessibilityLabel={`删除 ${b.title}`}
-                          >
-                            <Icon name="trash" size={15} color={colors.error} />
-                          </Pressable>
-                        ) : null}
-                      </View>
+                      <Pressable
+                        testID={`folder-more-${b.id}`}
+                        onPress={() => setMenu({ kind: 'book', book: b })}
+                        style={({ pressed }) => [styles.moreBtn, pressed && styles.pressed]}
+                        accessibilityRole="button"
+                        accessibilityLabel={`${b.title} 的更多操作`}
+                      >
+                        <Icon name="more" size={18} color={colors.ink2} strokeWidth={2} />
+                      </Pressable>
                     </View>
                   ))}
                 </View>
               )}
-              <Text style={styles.note}>移出文件夹不会删除书籍；点垃圾桶可彻底删除这本书。</Text>
+              <Text style={styles.note}>点「⋯」管理单本书；移出文件夹不会删除书籍。</Text>
             </>
           ) : mode === 'lock' ? (
             <>
@@ -536,8 +508,12 @@ export function FolderScreen({
                     autoCapitalize="none"
                     autoCorrect={false}
                     returnKeyType="next"
-                    onFocus={revealPasswordFields}
-                    style={styles.pwdInput}
+                    onFocus={() => {
+                      setPwdFocus(1);
+                      revealPasswordFields();
+                    }}
+                    onBlur={() => setPwdFocus((f) => (f === 1 ? 0 : f))}
+                    style={[styles.pwdInput, pwdFocus === 1 && styles.pwdInputFocused]}
                     selectionColor={colors.tint}
                   />
                 </View>
@@ -557,9 +533,17 @@ export function FolderScreen({
                     autoCapitalize="none"
                     autoCorrect={false}
                     returnKeyType="done"
-                    onFocus={revealPasswordFields}
+                    onFocus={() => {
+                      setPwdFocus(2);
+                      revealPasswordFields();
+                    }}
+                    onBlur={() => setPwdFocus((f) => (f === 2 ? 0 : f))}
                     onSubmitEditing={confirmSavePassword}
-                    style={[styles.pwdInput, pwdError ? styles.pwdInputError : null]}
+                    style={[
+                      styles.pwdInput,
+                      pwdFocus === 2 && styles.pwdInputFocused,
+                      pwdError ? styles.pwdInputError : null,
+                    ]}
                     selectionColor={colors.tint}
                   />
                 </View>
@@ -599,8 +583,8 @@ export function FolderScreen({
               <View style={styles.emptyIcon}>
                 <Icon name="check" size={22} color={colors.ink3} strokeWidth={2} />
               </View>
-              <Text style={styles.emptyTitle}>书架里的书都在这个文件夹里了</Text>
-              <Text style={styles.emptySub}>可以回到「全部书籍」继续导入或搜索新书</Text>
+              <Text style={styles.emptyTitle}>没有可添加的书了</Text>
+              <Text style={styles.emptySub}>书架上的书都已经收进文件夹（本文件夹或其他文件夹）。</Text>
             </View>
           ) : (
             <>
@@ -612,17 +596,17 @@ export function FolderScreen({
                   </Text>
                 </Pressable>
               </View>
-              <View style={styles.list}>
-                {candidates.map((b) => {
+              <View style={styles.pickList}>
+                {candidates.map((b, idx) => {
                   const on = selected.includes(b.id);
                   return (
                     <Pressable
                       key={b.id}
                       onPress={() => toggle(b.id)}
                       style={({ pressed }) => [
-                        styles.row,
-                        desktop && styles.rowDesk,
-                        on && styles.rowOn,
+                        styles.pickRow,
+                        idx === candidates.length - 1 && styles.rowLast,
+                        on && styles.pickRowOn,
                         pressed && styles.pressed,
                       ]}
                       accessibilityRole="button"
@@ -632,7 +616,7 @@ export function FolderScreen({
                       <View style={[styles.checkbox, on && styles.checkboxOn]}>
                         {on ? <Icon name="check" size={13} color={colors.cream} strokeWidth={2.4} /> : null}
                       </View>
-                      <Cover book={b} size="xs" width={34} style={{ width: 34, height: 48 }} />
+                      <Cover book={b} size="xs" width={38} style={{ width: 38, height: 54 }} />
                       <View style={{ flex: 1, minWidth: 0 }}>
                         <Text style={styles.bookTitle} numberOfLines={1}>
                           {b.title}
@@ -670,6 +654,196 @@ export function FolderScreen({
             >
               <Text style={styles.confirmTxt}>加入文件夹{selected.length ? `（${selected.length}）` : ''}</Text>
             </Pressable>
+          </View>
+        ) : null}
+
+        {/* 页内操作菜单：文件夹设置 / 单本书的更多操作 */}
+        {menu ? (
+          <View style={[styles.menuLayer, desktop && styles.menuLayerDesk]}>
+            <Pressable
+              style={styles.sheetBackdrop}
+              onPress={() => setMenu(null)}
+              accessibilityRole="button"
+              accessibilityLabel="关闭操作菜单"
+            />
+            <View
+              testID="folder-action-sheet"
+              style={[
+                styles.menuSheet,
+                desktop && styles.menuSheetDesk,
+                { marginBottom: desktop ? 0 : Math.max(insets.bottom, 12) + 8 },
+              ]}
+            >
+              {!desktop ? <View style={styles.renameGrab} /> : null}
+              {menu.kind === 'folder' ? (
+                <>
+                  <Text style={styles.menuLabel}>文件夹设置</Text>
+                  <Text style={styles.menuTitle} numberOfLines={1}>
+                    {data.name}
+                  </Text>
+                  <View style={styles.menuList}>
+                    <Pressable
+                      testID="folder-lock-manage"
+                      onPress={() => {
+                        setMenu(null);
+                        setPassword('');
+                        setPassword2('');
+                        setPwdError('');
+                        setPwdFocus(0);
+                        setMode('lock');
+                      }}
+                      style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel={data.lock ? '修改文件夹密码或取消加锁' : '给文件夹加锁'}
+                    >
+                      <View style={[styles.menuItemIcon, data.lock && styles.menuItemIconLocked]}>
+                        <Icon name="lock" size={17} color={data.lock ? colors.tint : colors.ink2} strokeWidth={1.8} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.menuItemTitle}>
+                          {data.lock ? '修改密码或取消加锁' : '给文件夹加锁'}
+                        </Text>
+                        <Text style={styles.menuItemSub}>
+                          {data.lock ? '已加锁，打开时需要输入密码' : '打开前需要输入密码'}
+                        </Text>
+                      </View>
+                      <Icon name="chevron" size={16} color={colors.ink3} />
+                    </Pressable>
+                    <View style={styles.menuDivider} />
+                    <Pressable
+                      testID="folder-delete-folder"
+                      onPress={() => {
+                        setMenu(null);
+                        confirmDelete();
+                      }}
+                      style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel="删除文件夹"
+                    >
+                      <View style={[styles.menuItemIcon, styles.menuItemIconDanger]}>
+                        <Icon name="trash" size={17} color={colors.error} strokeWidth={1.8} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={[styles.menuItemTitle, styles.menuItemTitleDanger]}>删除文件夹</Text>
+                        <Text style={styles.menuItemSub}>只删除文件夹，里面的书会留在书架</Text>
+                      </View>
+                    </Pressable>
+                  </View>
+                </>
+              ) : (
+                <>
+                  <Text style={styles.menuLabel}>书籍操作</Text>
+                  <Text style={styles.menuTitle} numberOfLines={2}>
+                    {menu.book.title}
+                  </Text>
+                  <View style={styles.menuList}>
+                    <Pressable
+                      testID={`folder-rename-${menu.book.id}`}
+                      onPress={() => openRename(menu.book)}
+                      style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`修改 ${menu.book.title} 的书名`}
+                    >
+                      <View style={styles.menuItemIcon}>
+                        <Icon name="edit" size={17} color={colors.ink2} strokeWidth={1.8} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.menuItemTitle}>修改书名</Text>
+                        <Text style={styles.menuItemSub}>只改书架上的显示名称</Text>
+                      </View>
+                    </Pressable>
+                    {onDownloadBook ? (
+                      <>
+                        <View style={styles.menuDivider} />
+                        <Pressable
+                          testID={`folder-download-${menu.book.id}`}
+                          disabled={busyBookId === menu.book.id}
+                          onPress={() => {
+                            const target = menu.book;
+                            setMenu(null);
+                            onDownloadBook(target);
+                          }}
+                          style={({ pressed }) => [
+                            styles.menuItem,
+                            busyBookId === menu.book.id && styles.disabled,
+                            pressed && styles.menuItemPressed,
+                          ]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`下载 ${menu.book.title} 到本机`}
+                        >
+                          <View style={styles.menuItemIcon}>
+                            {busyBookId === menu.book.id ? (
+                              <ActivityIndicator size="small" color={colors.tint} />
+                            ) : (
+                              <Icon name="download" size={17} color={colors.ink2} strokeWidth={1.8} />
+                            )}
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={styles.menuItemTitle}>下载到本机</Text>
+                            <Text style={styles.menuItemSub}>
+                              {busyBookId === menu.book.id ? '正在下载…' : '离线也能阅读'}
+                            </Text>
+                          </View>
+                        </Pressable>
+                      </>
+                    ) : null}
+                    <View style={styles.menuDivider} />
+                    <Pressable
+                      testID={`folder-remove-${menu.book.id}`}
+                      onPress={() => {
+                        const target = menu.book;
+                        setMenu(null);
+                        onRemoveBook(data.id, target.id);
+                      }}
+                      style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+                      accessibilityRole="button"
+                      accessibilityLabel={`从文件夹移出${menu.book.title}`}
+                    >
+                      <View style={styles.menuItemIcon}>
+                        <Icon name="minus" size={17} color={colors.ink2} strokeWidth={1.8} />
+                      </View>
+                      <View style={{ flex: 1, minWidth: 0 }}>
+                        <Text style={styles.menuItemTitle}>移出文件夹</Text>
+                        <Text style={styles.menuItemSub}>书仍保留在书架</Text>
+                      </View>
+                    </Pressable>
+                    {onRequestDeleteBook ? (
+                      <>
+                        <View style={styles.menuDivider} />
+                        <Pressable
+                          testID={`folder-delete-${menu.book.id}`}
+                          onPress={() => {
+                            const target = menu.book;
+                            setMenu(null);
+                            onRequestDeleteBook(target);
+                          }}
+                          style={({ pressed }) => [styles.menuItem, pressed && styles.menuItemPressed]}
+                          accessibilityRole="button"
+                          accessibilityLabel={`删除 ${menu.book.title}`}
+                        >
+                          <View style={[styles.menuItemIcon, styles.menuItemIconDanger]}>
+                            <Icon name="trash" size={17} color={colors.error} strokeWidth={1.8} />
+                          </View>
+                          <View style={{ flex: 1, minWidth: 0 }}>
+                            <Text style={[styles.menuItemTitle, styles.menuItemTitleDanger]}>删除书籍</Text>
+                            <Text style={styles.menuItemSub}>从书架彻底删除这本书</Text>
+                          </View>
+                        </Pressable>
+                      </>
+                    ) : null}
+                  </View>
+                </>
+              )}
+              <Pressable
+                testID="folder-menu-cancel"
+                onPress={() => setMenu(null)}
+                style={({ pressed }) => [styles.menuCancel, pressed && styles.pressed]}
+                accessibilityRole="button"
+                accessibilityLabel="取消"
+              >
+                <Text style={styles.menuCancelTxt}>取消</Text>
+              </Pressable>
+            </View>
           </View>
         ) : null}
 
@@ -794,78 +968,142 @@ export function FolderScreen({
   );
 }
 
-const styles = StyleSheet.create({
+/**
+ * 主题化样式：色板随时间 / 模式切换重建。
+ * 纸质书皮肤 + 日间时，文件夹整页（沉浸式全屏页）改用编辑式纸面色板，
+ * 与书架纸面 #EFECE2 / 抬升卡 #F8F5EC / 墨色 #1B1A17 完全一致，关闭/打开时不再出现色差。
+ */
+function useThemed() {
+  const base = usePalette();
+  const ed = useEditorial();
+  const mode = useDisplayMode();
+  const variant = useShelfVariant();
+  const colors = React.useMemo<Palette>(() => {
+    if (variant !== 'editorial' || mode !== 'day') return base;
+    return {
+      ...base,
+      canvas: ed.paper,
+      well: ed.paper2,
+      hairline: ed.hair,
+      ink: ed.ink,
+      ink2: ed.ink2,
+      ink3: ed.ink3,
+      tint: ed.seal,
+      tintSoft: 'rgba(178,53,34,0.10)',
+      amberWash: ed.sealSoft,
+      glow: ed.paper2,
+      mist: ed.paper2,
+      warm: ed.paperHi,
+      cream: ed.onInk,
+      glass: ed.paperHi,
+      glassClear: ed.paperSel,
+      rim: ed.hair,
+    };
+  }, [base, ed, mode, variant]);
+  const classic = variant === 'classic';
+  const styles = React.useMemo(() => makeStyles(colors, classic), [colors, classic]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette, classic: boolean) => StyleSheet.create({
   root: { flex: 1, backgroundColor: colors.canvas },
   rootInk: { backgroundColor: INK_PAPER },
   page: { flex: 1 },
   pressed: { opacity: 0.72 },
   disabled: { opacity: 0.4 },
 
-  topBar: { paddingHorizontal: 16, paddingBottom: 8 },
+  topBar: { paddingHorizontal: 20, paddingBottom: 4 },
   topInner: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 44 },
-  topInnerDesk: { maxWidth: 980, width: '100%', alignSelf: 'center', paddingHorizontal: 16 },
+  colDesk: { maxWidth: 1040, width: '100%', alignSelf: 'center' },
   navBtn: {
-    width: 40,
-    height: 40,
-    borderRadius: 14,
+    width: 38,
+    height: 38,
+    borderRadius: 19,
     backgroundColor: colors.glass,
     borderWidth: 1,
     borderColor: colors.hairline,
     alignItems: 'center',
     justifyContent: 'center',
-    ...glassShadow,
   },
-  topTitleWrap: { flex: 1, minWidth: 0 },
-  topEyebrow: {
-    fontSize: 10.5,
-    fontWeight: '700',
+  navTitle: { flex: 1, minWidth: 0, fontSize: 17, fontWeight: '700', color: colors.ink, fontFamily: fonts.sans },
+  topSpacer: { width: 38 },
+
+  scroll: { paddingHorizontal: 20, paddingTop: 8 },
+  scrollDesk: { maxWidth: 1080, width: '100%', alignSelf: 'center', paddingTop: 16 },
+
+  headCard: {
+    marginTop: 4,
+    paddingHorizontal: 16,
+    paddingTop: 15,
+    paddingBottom: 16,
+    backgroundColor: colors.glass,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    borderTopWidth: 2,
+    borderTopColor: colors.tint,
+    borderRadius: classic ? 16 : 2,
+  },
+  headTop: { flexDirection: 'row', alignItems: 'flex-start', gap: 10 },
+  headMain: { flex: 1, minWidth: 0 },
+  kickerRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 6 },
+  kickerMark: { width: 6, height: 6, borderRadius: 1, backgroundColor: colors.tint },
+  kickerTxt: {
+    fontSize: 11.5,
+    lineHeight: 15,
+    fontWeight: '600',
+    color: colors.ink2,
     letterSpacing: 1.4,
-    color: colors.ink3,
     fontFamily: fonts.sans,
   },
-  topTitle: { fontSize: 19, fontWeight: '800', color: colors.ink, fontFamily: fonts.sans, marginTop: 1 },
-  topSpacer: { width: 40 },
-  lockPill: {
+  lockChip: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 4,
-    height: 28,
-    paddingHorizontal: 10,
+    gap: 3,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     borderRadius: radius.pill,
-    backgroundColor: colors.cream,
-    borderWidth: 1,
-    borderColor: colors.glow,
+    backgroundColor: colors.tintSoft,
+    marginLeft: 2,
   },
-  lockPillTxt: { fontSize: 11.5, fontWeight: '700', color: colors.tint, fontFamily: fonts.sans },
-
-  scroll: { paddingHorizontal: 16, paddingTop: 6, gap: 14 },
-  scrollDesk: { maxWidth: 980, width: '100%', alignSelf: 'center', paddingHorizontal: 32, paddingTop: 14, gap: 16 },
-
-  hero: {
-    backgroundColor: colors.glass,
-    borderRadius: radius.hero,
+  lockChipTxt: { fontSize: 10.5, lineHeight: 14, fontWeight: '600', color: colors.tint, fontFamily: fonts.sans },
+  headTitle: {
+    fontFamily: fonts.serif,
+    fontSize: 26,
+    lineHeight: 33,
+    fontWeight: '700',
+    color: colors.ink,
+    letterSpacing: 0.2,
+  },
+  headMeta: { fontSize: 12.5, lineHeight: 18, color: colors.ink2, fontFamily: fonts.sans, marginTop: 6 },
+  headStack: { flexDirection: 'row', alignItems: 'center', paddingTop: 2, paddingLeft: 12, paddingRight: 4 },
+  stackItem: { width: 40, height: 57 },
+  stackItemOverlap: { marginLeft: -22 },
+  stackEmpty: {
+    width: 56,
+    height: 56,
+    borderRadius: classic ? 14 : 4,
     borderWidth: 1,
+    borderStyle: 'dashed',
     borderColor: colors.hairline,
-    padding: 16,
-    gap: 16,
-    ...glassShadow,
-  },
-  heroRow: { flexDirection: 'row', alignItems: 'center', gap: 14 },
-  heroIcon: {
-    width: 54,
-    height: 54,
-    borderRadius: 16,
-    backgroundColor: colors.ink,
+    backgroundColor: colors.well,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heroTitle: { fontSize: 22, fontWeight: '800', color: colors.ink, fontFamily: fonts.sans, letterSpacing: 0.2 },
-  heroSub: { fontSize: 12.5, color: colors.ink2, marginTop: 4, fontFamily: fonts.sans },
-  heroActions: { flexDirection: 'row', gap: 10 },
+  stackMore: {
+    position: 'absolute',
+    right: 0,
+    bottom: 4,
+    zIndex: 20,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    backgroundColor: colors.ink,
+  },
+  stackMoreTxt: { fontSize: 10.5, lineHeight: 14, fontWeight: '700', color: colors.cream, fontFamily: fonts.sans },
   primaryBtn: {
-    flex: 1,
-    height: 46,
-    borderRadius: radius.control,
+    marginTop: 16,
+    height: 44,
+    borderRadius: classic ? 14 : radius.control,
     backgroundColor: colors.ink,
     flexDirection: 'row',
     alignItems: 'center',
@@ -873,81 +1111,35 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   primaryTxt: { color: colors.cream, fontSize: 14.5, fontWeight: '700', fontFamily: fonts.sans },
-  dangerBtn: {
-    height: 46,
-    paddingHorizontal: 16,
-    borderRadius: radius.control,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    backgroundColor: colors.cream,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 6,
-  },
-  dangerTxt: { color: colors.error, fontSize: 13.5, fontWeight: '700', fontFamily: fonts.sans },
-
-  lockManageBtn: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 12,
-    paddingVertical: 12,
-    paddingLeft: 12,
-    paddingRight: 14,
-    borderRadius: radius.panel,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    backgroundColor: colors.glass,
-  },
-  lockManageOn: { borderColor: colors.glow, backgroundColor: colors.cream },
-  lockManageIcon: {
-    width: 38,
-    height: 38,
-    borderRadius: 11,
-    backgroundColor: colors.well,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  lockManageIconOn: { backgroundColor: colors.glow },
-  lockManageTitle: { fontSize: 14.5, fontWeight: '700', color: colors.ink, fontFamily: fonts.sans },
-  lockManageSub: { fontSize: 12, color: colors.ink2, marginTop: 2, fontFamily: fonts.sans },
+  rule: { height: 1, backgroundColor: colors.hairline, marginTop: 18 },
 
   sectionHead: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 4,
-    marginTop: 2,
+    paddingHorizontal: 2,
+    marginTop: 4,
+    marginBottom: 10,
   },
-  sectionTitle: { fontSize: 13, fontWeight: '800', color: colors.ink, letterSpacing: 0.6, fontFamily: fonts.sans },
-  sectionCount: { fontSize: 12, color: colors.ink3, fontFamily: fonts.sans },
-  selectAllTxt: { fontSize: 12.5, fontWeight: '700', color: colors.tint, fontFamily: fonts.sans },
+  sectionTitle: { fontSize: 12.5, fontWeight: '600', color: colors.ink2, fontFamily: fonts.sans },
+  selectAllTxt: { fontSize: 13, fontWeight: '600', color: colors.tint, fontFamily: fonts.sans },
 
-  list: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },
+  list: { marginTop: 14 },
   row: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: 10,
-    padding: 10,
-    paddingRight: 10,
-    borderRadius: radius.panel,
-    borderWidth: 1,
-    borderColor: colors.hairline,
-    backgroundColor: colors.glass,
-    flexGrow: 1,
-    flexBasis: '100%',
+    paddingVertical: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.hairline,
   },
-  rowDesk: { flexBasis: '46%' },
-  rowOn: { borderColor: colors.ink, backgroundColor: colors.cream },
-  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minWidth: 0 },
-  bookTitle: { fontSize: 15, fontWeight: '700', color: colors.ink, fontFamily: fonts.sans },
-  bookSub: { fontSize: 12, color: colors.ink2, marginTop: 3, fontFamily: fonts.sans },
-  rowActions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
-  rowBtn: {
-    width: 32,
-    height: 32,
-    borderRadius: 16,
-    backgroundColor: colors.well,
+  rowLast: { borderBottomWidth: 0 },
+  rowMain: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 14, minWidth: 0, paddingRight: 8 },
+  bookTitle: { fontFamily: fonts.serif, fontSize: 17, lineHeight: 23, fontWeight: '600', color: colors.ink },
+  bookSub: { fontSize: 12.5, lineHeight: 17, color: colors.ink2, marginTop: 3, fontFamily: fonts.sans },
+  moreBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -963,56 +1155,61 @@ const styles = StyleSheet.create({
   },
   checkboxOn: { backgroundColor: colors.ink, borderColor: colors.ink },
 
+  pickList: {
+    marginTop: 2,
+    borderRadius: radius.panel,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.glass,
+    overflow: 'hidden',
+  },
+  pickRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 12,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.hairline,
+  },
+  pickRowOn: { backgroundColor: colors.cream },
+
   empty: {
     alignItems: 'center',
-    paddingVertical: 34,
-    paddingHorizontal: 20,
-    gap: 8,
-    borderRadius: radius.hero,
-    borderWidth: 1,
-    borderStyle: 'dashed',
-    borderColor: colors.hairline,
-    backgroundColor: colors.glassClear,
+    paddingVertical: 56,
+    paddingHorizontal: 24,
+    gap: 10,
   },
   emptyIcon: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
+    width: 56,
+    height: 56,
+    borderRadius: 28,
     backgroundColor: colors.well,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 2,
+    marginBottom: 4,
   },
-  emptyTitle: { fontSize: 15.5, fontWeight: '700', color: colors.ink, fontFamily: fonts.sans, textAlign: 'center' },
+  emptyTitle: { fontSize: 19, fontWeight: '700', color: colors.ink, fontFamily: fonts.serif, textAlign: 'center' },
   emptySub: {
-    fontSize: 12.5,
+    fontSize: 13,
     color: colors.ink2,
     textAlign: 'center',
-    lineHeight: 19,
+    lineHeight: 20,
     fontFamily: fonts.sans,
     maxWidth: 300,
   },
-  emptyBtn: {
-    marginTop: 10,
-    height: 40,
-    paddingHorizontal: 18,
-    borderRadius: radius.pill,
-    backgroundColor: colors.ink,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-  },
-  emptyBtnTxt: { color: colors.cream, fontSize: 13.5, fontWeight: '700', fontFamily: fonts.sans },
   note: {
-    fontSize: 11.5,
+    fontSize: 12,
     color: colors.ink3,
     textAlign: 'center',
-    lineHeight: 17,
+    lineHeight: 18,
     fontFamily: fonts.sans,
-    paddingHorizontal: 12,
+    paddingHorizontal: 16,
+    marginTop: 20,
   },
 
   lockInfo: {
+    marginTop: 6,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,
@@ -1030,13 +1227,13 @@ const styles = StyleSheet.create({
   },
   lockInfoTxt: { flex: 1, fontSize: 13, lineHeight: 20, color: colors.ink2, fontFamily: fonts.sans },
   formCard: {
+    marginTop: 14,
     backgroundColor: colors.glass,
     borderRadius: radius.hero,
     borderWidth: 1,
     borderColor: colors.hairline,
     padding: 16,
     gap: 14,
-    ...glassShadow,
   },
   field: { gap: 7 },
   label: { fontSize: 12.5, fontWeight: '700', color: colors.ink2, letterSpacing: 0.4, fontFamily: fonts.sans },
@@ -1050,7 +1247,9 @@ const styles = StyleSheet.create({
     fontFamily: fonts.sans,
     fontSize: 15.5,
     color: colors.ink,
+    ...(Platform.OS === 'web' ? ({ outlineStyle: 'none' } as any) : null),
   },
+  pwdInputFocused: { borderColor: colors.tint },
   pwdInputError: { borderColor: colors.error },
   pwdError: { fontSize: 12.5, color: colors.error, fontFamily: fonts.sans, marginTop: -4 },
   confirmBtn: {
@@ -1062,6 +1261,7 @@ const styles = StyleSheet.create({
   },
   confirmTxt: { color: colors.cream, fontSize: 15, fontWeight: '700', fontFamily: fonts.sans },
   removeLockBtn: {
+    marginTop: 12,
     height: 46,
     borderRadius: radius.control,
     borderWidth: 1,
@@ -1073,6 +1273,104 @@ const styles = StyleSheet.create({
     gap: 7,
   },
   removeLockTxt: { fontSize: 14, fontWeight: '600', color: colors.error, fontFamily: fonts.sans },
+
+  menuLayer: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    justifyContent: 'flex-end',
+    alignItems: 'center',
+    zIndex: 30,
+  },
+  menuLayerDesk: { justifyContent: 'center' },
+  sheetBackdrop: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    backgroundColor: 'rgba(22,20,16,0.28)',
+  },
+  menuSheet: {
+    width: '100%',
+    maxWidth: 560,
+    backgroundColor: colors.glass,
+    borderTopLeftRadius: radius.hero,
+    borderTopRightRadius: radius.hero,
+    borderWidth: 1,
+    borderBottomWidth: 0,
+    borderColor: colors.hairline,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+    paddingBottom: 14,
+    zIndex: 31,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 -18px 50px rgba(20,18,14,0.18)' } as any)
+      : {
+          shadowColor: '#14120E',
+          shadowOpacity: 0.18,
+          shadowRadius: 24,
+          shadowOffset: { width: 0, height: -8 },
+          elevation: 18,
+        }),
+  },
+  menuSheetDesk: {
+    maxWidth: 400,
+    borderRadius: radius.hero,
+    borderBottomWidth: 1,
+    paddingTop: 20,
+    paddingBottom: 14,
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 24px 60px rgba(20,18,14,0.2)' } as any)
+      : null),
+  },
+  menuLabel: { fontFamily: fonts.sans, fontSize: 12.5, color: colors.ink2, fontWeight: '600' },
+  menuTitle: {
+    fontFamily: fonts.serif,
+    fontSize: 20,
+    lineHeight: 27,
+    fontWeight: '700',
+    color: colors.ink,
+    marginTop: 3,
+  },
+  menuList: {
+    marginTop: 14,
+    borderRadius: radius.panel,
+    borderWidth: 1,
+    borderColor: colors.hairline,
+    backgroundColor: colors.cream,
+    overflow: 'hidden',
+  },
+  menuItem: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 11, paddingHorizontal: 12 },
+  menuItemPressed: { backgroundColor: colors.well },
+  menuItemIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: colors.well,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuItemIconLocked: { backgroundColor: colors.glow },
+  menuItemIconDanger: { backgroundColor: 'rgba(176,67,45,0.09)' },
+  menuItemTitle: { fontFamily: fonts.sans, fontSize: 14.5, fontWeight: '600', color: colors.ink },
+  menuItemTitleDanger: { color: colors.error },
+  menuItemSub: { fontFamily: fonts.sans, fontSize: 12, lineHeight: 17, color: colors.ink2, marginTop: 2 },
+  menuDivider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.hairline,
+    marginLeft: 60,
+  },
+  menuCancel: {
+    marginTop: 8,
+    height: 44,
+    borderRadius: radius.control,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  menuCancelTxt: { fontFamily: fonts.sans, fontSize: 14.5, fontWeight: '600', color: colors.ink2 },
 
   renameLayer: {
     position: 'absolute',
@@ -1140,7 +1438,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  renameTitle: { fontFamily: fonts.sans, fontSize: 19, lineHeight: 25, fontWeight: '700', color: colors.ink },
+  renameTitle: { fontFamily: fonts.serif, fontSize: 20, lineHeight: 27, fontWeight: '700', color: colors.ink },
   renameSub: { fontFamily: fonts.sans, fontSize: 12.5, lineHeight: 18, color: colors.ink2, marginTop: 1 },
   renameCloseBtn: {
     width: 30,
@@ -1207,11 +1505,11 @@ const styles = StyleSheet.create({
   renameSaveTxt: { fontFamily: fonts.sans, fontSize: 15, fontWeight: '700', color: colors.cream },
 
   footer: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 20,
     paddingTop: 10,
     borderTopWidth: StyleSheet.hairlineWidth,
     borderTopColor: colors.hairline,
     backgroundColor: colors.canvas,
   },
-  footerDesk: { maxWidth: 980, width: '100%', alignSelf: 'center', paddingHorizontal: 32 },
+  footerDesk: { maxWidth: 760, width: '100%', alignSelf: 'center' },
 });

@@ -57,6 +57,19 @@
       html.cangjuan-ink #root {
         background-color: #E9E9E9 !important;
       }
+      /* 深夜模式（暖夜低对比）：页面底色由 App 同步为 #1E1A15；这里补上系统控件与滚动条暗色 */
+      html.cangjuan-night {
+        color-scheme: dark;
+        background-color: #1E1A15 !important;
+      }
+      html.cangjuan-night body,
+      html.cangjuan-night #root {
+        background-color: #1E1A15 !important;
+      }
+      html.cangjuan-night ::-webkit-scrollbar {
+        width: 0;
+        height: 0;
+      }
     </style>
   </head>
 

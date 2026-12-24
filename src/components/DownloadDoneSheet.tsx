@@ -3,7 +3,8 @@ import { StyleSheet, Text, View } from 'react-native';
 import { Icon } from './Icon';
 import { PrimaryButton, SecondaryButton } from './Glass';
 import { Sheet } from './Sheet';
-import { colors, fonts, radius } from '../theme';
+import { fonts, radius, type Palette } from '../theme';
+import { usePalette } from '../display';
 import { saveOriginalFile, webSavePlatform } from '../books/download';
 
 export type DownloadDoneInfo = {
@@ -29,6 +30,7 @@ type Props = {
  * - Android / 电脑：显示默认下载目录，并支持重新保存原始文件。
  */
 export function DownloadDoneSheet({ visible, info, onClose }: Props) {
+  const { colors, styles } = useThemed();
   const [saving, setSaving] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
   const [saveErr, setSaveErr] = useState('');
@@ -191,7 +193,14 @@ export function DownloadDoneSheet({ visible, info, onClose }: Props) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   body: { paddingHorizontal: 22, paddingTop: 20, paddingBottom: 8 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   iconWrap: {

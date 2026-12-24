@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from 'react';
 import { Animated, Easing, Image, Platform, StyleSheet, Text, View } from 'react-native';
-import { colors, fonts } from '../theme';
+import { fonts, type Palette } from '../theme';
+import { usePalette } from '../display';
 
 /**
  * 启动品牌动效（anime.js 时间轴编排）：
@@ -12,6 +13,7 @@ import { colors, fonts } from '../theme';
  * 约 1.56s；pointerEvents="none"，不阻塞任何操作，之后不再出现（每次冷启动一次）。
  */
 export function BootSplash({ onDone }: { onDone: () => void }) {
+  const { colors, styles } = useThemed();
   const done = useRef(onDone);
   done.current = onDone;
 
@@ -120,7 +122,14 @@ export function BootSplash({ onDone }: { onDone: () => void }) {
   );
 }
 
-const styles = StyleSheet.create({
+/** 主题化样式：色板随日间 / 深夜切换重建 */
+function useThemed() {
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(colors), [colors]);
+  return { colors, styles };
+}
+
+const makeStyles = (colors: Palette) => StyleSheet.create({
   root: {
     position: 'absolute',
     top: 0,

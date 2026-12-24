@@ -5,6 +5,7 @@ import { colors, MAX_WIDTH, radius } from '../theme';
 import { DUR, EASE_OUT, NATIVE, SPRING_SOFT } from '../motion';
 import { useIsDesktop } from '../layout';
 import { INK_INK3, INK_PAPER_GLASS, INK_PAPER_LINE, useInkMode } from '../ink';
+import { useNightMode } from '../display';
 import { InkGrain } from './InkGrain';
 
 type Props = {
@@ -26,6 +27,7 @@ export function Sheet({ visible, onClose, onClosed, children }: Props) {
   const desktop = useIsDesktop();
   const insets = useSafeAreaInsets();
   const ink = useInkMode();
+  const night = useNightMode();
   const isIOS = Platform.OS === 'ios';
   const [mounted, setMounted] = useState(visible);
   const [kb, setKb] = useState(0);
@@ -103,7 +105,7 @@ export function Sheet({ visible, onClose, onClosed, children }: Props) {
   return (
     <Modal visible transparent animationType="none" onRequestClose={() => onCloseRef.current()} statusBarTranslucent>
       <View style={[styles.root, desktop && styles.rootDesk, !desktop && kbOn ? { paddingBottom: kb } : null]}>
-        <Animated.View pointerEvents={visible ? 'auto' : 'none'} style={[styles.backdrop, { opacity: backdrop }]}>
+        <Animated.View pointerEvents={visible ? 'auto' : 'none'} style={[styles.backdrop, night && styles.backdropNight, { opacity: backdrop }]}>
           {/* onPressIn 兜底 iOS Safari：触点在遮罩上按下即关闭，不等 click 合成；只绑定一次避免重复触发 */}
           <Pressable
             style={styles.fill}
@@ -116,12 +118,13 @@ export function Sheet({ visible, onClose, onClosed, children }: Props) {
           style={[
             styles.sheet,
             ink && styles.sheetInk,
+            night && styles.sheetNight,
             desktop && styles.sheetDesk,
             !desktop && kbOn ? styles.sheetKb : null,
             { opacity: backdrop, transform: [{ translateY }] },
           ]}
         >
-          {desktop ? null : <View style={[styles.grab, ink && styles.grabInk]} />}
+          {desktop ? null : <View style={[styles.grab, ink && styles.grabInk, night && styles.grabNight]} />}
           <ScrollView
             bounces={false}
             showsVerticalScrollIndicator={false}
@@ -177,6 +180,16 @@ const styles = StyleSheet.create({
   sheetKb: { maxHeight: '78%' },
   sheetInk: { backgroundColor: INK_PAPER_GLASS, borderColor: INK_PAPER_LINE },
   grabInk: { backgroundColor: INK_INK3 },
+  /* 深夜模式：暖夜抬升纸面 + 35% 暖灰边框 + 加深遮罩 */
+  backdropNight: { backgroundColor: 'rgba(8,7,5,0.58)' },
+  sheetNight: {
+    backgroundColor: '#2A241C',
+    borderColor: '#40382C',
+    ...(Platform.OS === 'web'
+      ? ({ boxShadow: '0 -8px 32px rgba(0,0,0,0.55)' } as any)
+      : { shadowColor: '#000000', shadowOpacity: 0.4, shadowRadius: 24 }),
+  },
+  grabNight: { backgroundColor: '#6E6452' },
   rootDesk: { justifyContent: 'center' },
   sheetDesk: {
     maxWidth: 600,

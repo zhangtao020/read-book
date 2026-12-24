@@ -1,12 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Animated, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { colors, floatingShadow, fonts, radius } from '../theme';
+import { floatingShadow, fonts, radius } from '../theme';
 import { INK_INK, INK_INK2, INK_PAPER_GLASS, INK_PAPER_LINE, INK_PAPER_WELL, useInkMode } from '../ink';
 import { useStore } from '../store';
 import { NATIVE, SPRING_SOFT } from '../motion';
 import { useShelfVariant } from '../shelfVariant';
-import { editorialColors as ED } from '../editorialTheme';
+import type { EditorialPalette } from '../editorialTheme';
+import { useEditorial, usePalette } from '../display';
+import type { Palette } from '../theme';
 import type { TabKey } from '../types';
 import { Icon, type IconName } from './Icon';
 
@@ -19,11 +21,20 @@ const TABS: { key: TabKey; label: string; icon: IconName }[] = [
 
 const PAD = 4;
 
+/** 主题化样式：纸质书颜色（ED）与水滴胶囊色板（colors）都随日间 / 深夜切换 */
+function useThemed() {
+  const ED = useEditorial();
+  const colors = usePalette();
+  const styles = React.useMemo(() => makeStyles(ED, colors), [ED, colors]);
+  return { ED, colors, styles };
+}
+
 /**
  * 悬浮胶囊标签栏：62pt 高玻璃胶囊，距两侧 20pt、距底部安全区 20pt。
  * 选中项背后是一块 well 色胶囊，切换时用不回弹的弹簧滑到新位置；图标随之轻微放大（Motion Primitives 式滑动标签）。
  */
 export function TabBar() {
+  const { ED, colors, styles } = useThemed();
   const { tab, setTab } = useStore();
   const insets = useSafeAreaInsets();
   const shelfVariant = useShelfVariant();
@@ -125,7 +136,7 @@ export function TabBar() {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (ED: EditorialPalette, colors: Palette) => StyleSheet.create({
   wrap: {
     position: 'absolute',
     left: 20,
@@ -202,7 +213,7 @@ const styles = StyleSheet.create({
     marginLeft: -9,
     width: 18,
     height: 2,
-    backgroundColor: ED.seal,
+    backgroundColor: ED.sealMark,
   },
   flatLabel: {
     fontFamily: fonts.sans,

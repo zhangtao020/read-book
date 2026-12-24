@@ -19,7 +19,6 @@ concurrency:
 jobs:
   build-ipa:
     # 公开仓库使用 GitHub 托管 macOS 跑机不消耗免费额度
-    # 采用 Intel 池（macos-15-intel）：与默认 arm64 池（macos-latest → macos-26）分离，缓解排队
     runs-on: macos-latest
     timeout-minutes: 60
     env:
